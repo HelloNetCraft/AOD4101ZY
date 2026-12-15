@@ -23,10 +23,9 @@ def get_luci_manifest() -> List[Tuple[str, str, str]]:
 
 def check_luci_health(transport: OduTransport) -> Dict[str, object]:
     http_code, http_body = transport.http_probe("/cgi-bin/luci/", https=False)
-    https_code, https_body = transport.http_probe("/cgi-bin/luci/", https=True)
-    vendor_code, _ = transport.http_probe("/cgi-bin/login.cgi", https=True)
-    # Note: vendor moved to :8443 when web_ports_setup ran; probe :8443 cleanly
+    https_code, _ = transport.http_probe("/cgi-bin/luci/", https=True)
     res_srv = transport.run(
+        "echo HAS_UHTTPD=$([ -x /usr/sbin/uhttpd ] && echo 1 || echo 0); "
         "echo UHTTPD=$(pidof uhttpd >/dev/null 2>&1 && echo 1 || echo 0); "
         "echo RPCD=$(pidof rpcd >/dev/null 2>&1 && echo 1 || echo 0); "
         "echo PORT_8443=$(netstat -tuln 2>/dev/null | grep -c ':8443 ' || true)",
@@ -38,7 +37,10 @@ def check_luci_health(transport: OduTransport) -> Dict[str, object]:
             k, _, v = line.partition("=")
             kv[k.strip()] = v.strip()
     luci_ok = http_code in (200, 403) and ("LuCI" in http_body or "luci" in http_body.lower())
+    has_uhttpd = kv.get("HAS_UHTTPD") == "1" or luci_ok
     return {
+        "luci_installed": has_uhttpd,
+        "web_mode": "openwrt_uhttpd" if has_uhttpd else "stock_mini_httpd",
         "uhttpd_running": kv.get("UHTTPD") == "1",
         "rpcd_running": kv.get("RPCD") == "1",
         "luci_http_status": http_code,

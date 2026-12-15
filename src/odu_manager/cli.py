@@ -237,20 +237,88 @@ def _run_deploy(
         print(f"ERROR: Bundle upload/MD5 verification failed: {res_up.stderr.strip()}", file=sys.stderr)
         return 5
 
-    print("[4/4] Enabling services safely (uhttpd error_page, universal-cpe, odu-smsd)...")
-    setup_cmd = (
-        "uci set uhttpd.main.error_page='/cgi-bin/api' && uci set uhttpd.main.rfc1918_filter='1' && uci commit uhttpd; "
-        "rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*; "
-        "/etc/init.d/rpcd restart >/dev/null 2>&1 || true; "
-        "/etc/init.d/uhttpd restart >/dev/null 2>&1 || true; "
-        "/etc/init.d/universal-cpe enable >/dev/null 2>&1 || true; "
-        "/etc/init.d/odu-smsd enable >/dev/null 2>&1 || true; "
-        "/etc/init.d/odu-smsd restart >/dev/null 2>&1 || true; "
-        "/usr/bin/universal_cpe_unlock.sh"
+    print("[4/4] Applying customisation & enabling available services...")
+    unlock_res = tr.run(
+        "/etc/init.d/universal-cpe enable 2>/dev/null || true; "
+        "sh -n /usr/bin/universal_cpe_unlock.sh && /usr/bin/universal_cpe_unlock.sh",
+        timeout=90,
+        retries=0,
     )
-    res_setup = tr.run(setup_cmd, timeout=90)
+    if unlock_res.returncode == 255:
+        # Handle transient Port 0 link bounce during switch ACL/QoS setup cleanly
+        reconnected = False
+        for _ in range(10):
+            time.sleep(2)
+            if tr.tcp_probe(args.ssh_port):
+                chk = tr.run("[ -f /tmp/.odu_unlocked ] && echo UNLOCKED || echo PENDING", timeout=10, retries=0)
+                if chk.returncode == 0 and "UNLOCKED" in chk.stdout:
+                    reconnected = True
+                    break
+        if not reconnected:
+            print(f"WARN: SSH disconnected during unlock setup: {unlock_res.stderr.strip()}", file=sys.stderr)
+            return 6
+    elif unlock_res.returncode != 0:
+        print(f"WARN: universal_cpe_unlock.sh returned {unlock_res.returncode}: {unlock_res.stderr.strip()}", file=sys.stderr)
+        return 6
+
+    post_setup_sh = r"""
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+echo "[+] Checking OpenWrt LuCI & SMS runtime components..."
+
+# Try installing missing LuCI/SMS packages cleanly only if opkg + WAN connectivity exist
+NEED_OPKG=""
+[ ! -x /usr/sbin/uhttpd ] && NEED_OPKG="$NEED_OPKG uhttpd"
+[ ! -f /www/cgi-bin/luci ] && NEED_OPKG="$NEED_OPKG luci"
+command -v sqlite3 >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG sqlite3-cli"
+command -v lua >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG lua"
+lua -e 'require("nixio")' 2>/dev/null || NEED_OPKG="$NEED_OPKG luci-lib-nixio"
+lua -e 'require("socket"); require("socket.unix")' 2>/dev/null || NEED_OPKG="$NEED_OPKG luasocket"
+lua -e 'require("ubus")' 2>/dev/null || NEED_OPKG="$NEED_OPKG libubus-lua"
+
+if [ -n "$NEED_OPKG" ] && command -v opkg >/dev/null 2>&1; then
+    if ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1 || ping -6 -c 1 -W 3 2606:4700:4700::1111 >/dev/null 2>&1; then
+        if [ -f /etc/opkg.conf ] && ! grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null; then
+            echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+        fi
+        opkg update >/dev/null 2>&1 || true
+        for pkg in $NEED_OPKG; do
+            opkg install "$pkg" >/dev/null 2>&1 || true
+        done
+    else
+        echo "[!] WARN: Offline; skipping opkg install for:$NEED_OPKG"
+    fi
+fi
+
+# Configure uhttpd + LuCI ONLY if uhttpd & UCI uhttpd.main actually exist
+if [ -x /usr/sbin/uhttpd ] && command -v uci >/dev/null 2>&1 && uci -q get uhttpd.main >/dev/null 2>&1; then
+    uci set uhttpd.main.error_page='/cgi-bin/api'
+    uci set uhttpd.main.rfc1918_filter='1'
+    uci commit uhttpd
+    [ -x /usr/bin/web_ports_setup.sh ] && /usr/bin/web_ports_setup.sh 2>/dev/null || true
+    rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+    [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1 || true
+    [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
+else
+    echo "[!] INFO: uhttpd/LuCI not installed on this firmware; keeping stock mini_httpd WebUI."
+fi
+
+# Enable SMS gateway daemon ONLY if Lua/SQLite/atcid dependencies exist
+if command -v lua >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1 && \
+   lua -e 'require("nixio"); require("socket.unix"); require("luci.jsonc"); require("ubus")' 2>/dev/null && \
+   [ -S /dev/adb_atci_socket ]; then
+    lua -e 'package.path="/usr/lib/lua/?.lua;"..package.path; local db=require("odu_sms.db"); db.init(); db.ensure_token()' || true
+    /etc/init.d/odu-smsd enable >/dev/null 2>&1 || true
+    /etc/init.d/odu-smsd restart >/dev/null 2>&1 || /etc/init.d/odu-smsd start >/dev/null 2>&1 || true
+else
+    echo "[!] INFO: SMS runtime deps or /dev/adb_atci_socket absent; core cellular unlock remains active."
+fi
+""".lstrip("\n")
+
+    res_setup = tr.run("sh -s", stdin_bytes=post_setup_sh.encode("utf-8"), timeout=120)
+    if res_setup.stdout.strip():
+        print(res_setup.stdout.strip())
     if res_setup.returncode != 0:
-        print(f"WARN: Setup command returned {res_setup.returncode}: {res_setup.stderr.strip()}", file=sys.stderr)
+        print(f"WARN: Setup script returned {res_setup.returncode}: {res_setup.stderr.strip()}", file=sys.stderr)
         return 6
 
     print("Deployment completed successfully.")
@@ -315,13 +383,15 @@ def cmd_verify(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> i
         "sms_gateway": sms,
     }
     print(json.dumps(report, indent=2))
+    luci_ok = (not luci["luci_installed"]) or bool(luci["luci_detected"])
+    sms_ok = (not sms["sqlite_db_present"] and not luci["luci_installed"]) or bool(sms["auth_enforced"])
     healthy = (
         disc.deployable
         and acs["cm_executable"]
         and acs["ztr69_executable"]
         and acs["hachi_executable"]
-        and luci["luci_detected"]
-        and sms["auth_enforced"]
+        and luci_ok
+        and sms_ok
     )
     return 0 if healthy else 1
 

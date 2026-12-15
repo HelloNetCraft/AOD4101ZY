@@ -83,7 +83,8 @@ if command -v switch >/dev/null 2>&1; then
         if echo "$RL_ST" | grep -qi 'Egress rate Enable'; then
             switch an8855 qos set rateLimitEnable "$p" 0 0 >/dev/null 2>&1 || true
         fi
-        if switch an8855 qos get rateLimit "$p" 2>/dev/null | grep -vq 'Ingress CIR 0 CBS 0 Egress CIR 0 CBS 0'; then
+        RL_VAL=$(switch an8855 qos get rateLimit "$p" 2>/dev/null)
+        if echo "$RL_VAL" | grep -qE 'CIR [1-9][0-9]*'; then
             switch an8855 qos set rateLimit "$p" 0 0 0 0 >/dev/null 2>&1 || true
         fi
     done

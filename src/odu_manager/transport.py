@@ -56,9 +56,11 @@ class OduTransport:
             "-o",
             f"ConnectTimeout={self.connect_timeout}",
             "-o",
-            "ServerAliveInterval=10",
+            "ServerAliveInterval=20",
             "-o",
-            "ServerAliveCountMax=2",
+            "ServerAliveCountMax=6",
+            "-o",
+            "TCPKeepAlive=yes",
         ]
         if batch_mode:
             args.extend(["-o", "BatchMode=yes"])

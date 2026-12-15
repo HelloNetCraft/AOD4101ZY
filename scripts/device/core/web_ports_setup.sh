@@ -1,10 +1,15 @@
 #!/bin/sh
 # ==============================================================================
 # Web Server Port Split Enforcer for Airtel Zyxel NR7002 / AOD4101ZYR
-#   - Port 80 & 443 (HTTP/HTTPS): OpenWrt LuCI via uhttpd (eliminates Airtel HSTS hijack)
+#   - Port 80 & 443 (HTTP/HTTPS): OpenWrt LuCI via uhttpd (when installed)
 #   - Port 8443 (HTTPS): Airtel Original WebUI via mini_httpd2 (/etc/mini_httpd2.conf)
 #   - Port 8080 (loopback): mini_httpd1 moved off port 80 so /usr/bin/hachi stays satisfied
+# Safe on stock firmware without uhttpd: leaves mini_httpd on 80/443 untouched.
 # ==============================================================================
+
+if [ ! -x /usr/sbin/uhttpd ] || ! command -v uci >/dev/null 2>&1 || ! uci -q get uhttpd.main >/dev/null 2>&1; then
+    exit 0
+fi
 
 # 1. Move mini_httpd1 off port 80 -> 127.0.0.1:8080
 if [ -f /etc/mini_httpd1.conf ]; then
@@ -43,35 +48,33 @@ if [ -f /etc/mini_httpd2.conf ]; then
 fi
 
 # 3. Ensure uhttpd serves LuCI on HTTP:80 AND HTTPS:443 (with EC SAN cert when missing)
-if [ -x /usr/sbin/uhttpd ] && command -v uci >/dev/null 2>&1; then
-    if [ ! -s /etc/uhttpd.crt ] || [ ! -s /etc/uhttpd.key ]; then
-        if command -v openssl >/dev/null 2>&1; then
-            openssl req -x509 -nodes -days 1825 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-                -keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
-                -subj "/CN=192.168.0.1/O=OpenWrt/C=IN" \
-                -addext "subjectAltName=IP:192.168.0.1,DNS:OpenWrt.lan" >/dev/null 2>&1 || true
-            chmod 600 /etc/uhttpd.key 2>/dev/null || true
-        fi
+if [ ! -s /etc/uhttpd.crt ] || [ ! -s /etc/uhttpd.key ]; then
+    if command -v openssl >/dev/null 2>&1; then
+        openssl req -x509 -nodes -days 1825 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
+            -subj "/CN=192.168.0.1/O=OpenWrt/C=IN" \
+            -addext "subjectAltName=IP:192.168.0.1,DNS:OpenWrt.lan" >/dev/null 2>&1 || true
+        chmod 600 /etc/uhttpd.key 2>/dev/null || true
     fi
+fi
 
-    uci delete uhttpd.main.listen_http 2>/dev/null || true
-    uci add_list uhttpd.main.listen_http='0.0.0.0:80'
-    uci add_list uhttpd.main.listen_http='[::]:80'
-    uci delete uhttpd.main.listen_https 2>/dev/null || true
-    uci add_list uhttpd.main.listen_https='0.0.0.0:443'
-    uci add_list uhttpd.main.listen_https='[::]:443'
-    uci set uhttpd.main.redirect_https='0'
-    uci set uhttpd.main.home='/www'
-    uci set uhttpd.main.ubus_prefix='/ubus'
-    uci set uhttpd.main.cert='/etc/uhttpd.crt'
-    uci set uhttpd.main.key='/etc/uhttpd.key'
-    uci commit uhttpd 2>/dev/null || true
+uci delete uhttpd.main.listen_http 2>/dev/null || true
+uci add_list uhttpd.main.listen_http='0.0.0.0:80'
+uci add_list uhttpd.main.listen_http='[::]:80'
+uci delete uhttpd.main.listen_https 2>/dev/null || true
+uci add_list uhttpd.main.listen_https='0.0.0.0:443'
+uci add_list uhttpd.main.listen_https='[::]:443'
+uci set uhttpd.main.redirect_https='0'
+uci set uhttpd.main.home='/www'
+uci set uhttpd.main.ubus_prefix='/ubus'
+uci set uhttpd.main.cert='/etc/uhttpd.crt'
+uci set uhttpd.main.key='/etc/uhttpd.key'
+uci commit uhttpd 2>/dev/null || true
 
-    if [ -x /etc/init.d/uhttpd ]; then
-        /etc/init.d/uhttpd enable 2>/dev/null || true
-        if ! netstat -tulnp 2>/dev/null | grep -E ':80[[:space:]]' | grep -q uhttpd || \
-           ! netstat -tulnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -q uhttpd; then
-            /etc/init.d/uhttpd restart 2>/dev/null || /etc/init.d/uhttpd start 2>/dev/null || true
-        fi
+if [ -x /etc/init.d/uhttpd ]; then
+    /etc/init.d/uhttpd enable 2>/dev/null || true
+    if ! netstat -tulnp 2>/dev/null | grep -E ':80[[:space:]]' | grep -q uhttpd || \
+       ! netstat -tulnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -q uhttpd; then
+        /etc/init.d/uhttpd restart 2>/dev/null || /etc/init.d/uhttpd start 2>/dev/null || true
     fi
 fi

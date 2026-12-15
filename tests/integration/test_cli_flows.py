@@ -55,8 +55,12 @@ class FakeTransport:
             return SSHResult(0, self.probe_stdout, "")
         if "sh -s" in remote_cmd and "odu_sw_inspect" in remote_cmd:
             return SSHResult(0, "VLAN 1 ports 0 1 5\n", "")
+        if "sh -s" in remote_cmd and stdin_bytes and b"Checking OpenWrt LuCI" in stdin_bytes:
+            return SSHResult(0, "[+] Checking OpenWrt LuCI & SMS runtime components...\n", "")
         if "sh -s" in remote_cmd:
             return SSHResult(0, "BACKUP_ARCHIVE=/tmp/odu_backup_mock.tar.gz\n", "")
+        if "PORT_8443=" in remote_cmd:
+            return SSHResult(0, "HAS_UHTTPD=1\nUHTTPD=1\nRPCD=1\nPORT_8443=1\n", "")
         if "echo SSH_OK" in remote_cmd:
             return SSHResult(0, "SSH_OK\n", "")
         if "df -Pk /overlay" in remote_cmd:
@@ -175,6 +179,39 @@ class TestCliIntegration(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(gp.call_count, 1)
         self.assertEqual(ft.password, "mock_pw")
+
+    def test_deploy_recovers_from_transient_ssh_disconnect(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+
+        def run_side(remote_cmd, stdin_bytes=None, timeout=30, retries=1, batch_mode=False):
+            if "sh -n /usr/bin/universal_cpe_unlock.sh" in remote_cmd:
+                return SSHResult(255, "", "client_loop: send disconnect: Connection reset")
+            if "/tmp/.odu_unlocked" in remote_cmd:
+                return SSHResult(0, "UNLOCKED\n", "")
+            return FakeTransport.run(ft, remote_cmd, stdin_bytes, timeout, retries, batch_mode)
+
+        with tempfile.TemporaryDirectory() as td, patch.object(cli, "_transport_from_args", return_value=ft), patch(
+            "odu_manager.cli.create_backup",
+            return_value={"archive_path": str(pathlib.Path(td) / "b.tar.gz"), "member_count": 1},
+        ), patch("odu_manager.cli.time.sleep", return_value=None), patch.object(ft, "run", side_effect=run_side):
+            rc = cli.main(["deploy", "--apply"])
+        self.assertEqual(rc, 0)
+
+    def test_verify_stock_without_uhttpd_succeeds_cleanly(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+
+        def run_side(remote_cmd, stdin_bytes=None, timeout=30, retries=1, batch_mode=False):
+            if "OPENWRT_RELEASE" not in remote_cmd and "PORT_8443=" in remote_cmd:
+                return SSHResult(0, "HAS_UHTTPD=0\nUHTTPD=0\nRPCD=0\nPORT_8443=0\n", "")
+            if "OPENWRT_RELEASE" not in remote_cmd and "DB_EXISTS=" in remote_cmd:
+                return SSHResult(0, "SMSD=0\nAT_SOCK=0\nDB_EXISTS=0\n{}\n", "")
+            return FakeTransport.run(ft, remote_cmd, stdin_bytes, timeout, retries, batch_mode)
+
+        with patch.object(cli, "_transport_from_args", return_value=ft), patch.object(
+            ft, "http_probe", return_value=(404, "Not Found")
+        ), patch.object(ft, "run", side_effect=run_side):
+            rc = cli.main(["verify"])
+        self.assertEqual(rc, 0)
 
     def test_diagnostics_redacts_before_save(self) -> None:
         ft = FakeTransport(EXACT_PROBE)
