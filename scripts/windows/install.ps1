@@ -1,4 +1,4 @@
-# Guided Windows Installer Launcher for Airtel Zyxel NR7002 / AOD4101ZYR
+# Guided Windows Installer Launcher for Airtel Zyxel NR7002 / AOD4101ZYR (Educational & Research)
 param(
     [string]$Ip = "192.168.0.1",
     [string]$User = "admin",
@@ -6,14 +6,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-Set-Location -Path $PSScriptRoot
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+Set-Location -Path $RepoRoot
 
-& "$PSScriptRoot\scripts\windows\check_env.ps1" $Ip
+& (Join-Path $PSScriptRoot "check_env.ps1") $Ip
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Action -eq "") {
     Write-Host ""
-    Write-Host "Airtel Zyxel NR7002 / AOD4101ZYR OpenWrt Toolkit" -ForegroundColor Cyan
+    Write-Host "Airtel Zyxel NR7002 / AOD4101ZYR Customisation & OpenWrt Toolkit" -ForegroundColor Cyan
+    Write-Host "(For educational and hardware research purposes only)" -ForegroundColor DarkGray
     Write-Host "  1) Doctor / Preflight check (read-only)"
     Write-Host "  2) Discover & verify ODU hardware/firmware (read-only)"
     Write-Host "  3) Enable LAN SSH on stock firmware (RemMagSSH.cgi)"

@@ -9,23 +9,23 @@ from odu_manager.transport import OduTransport
 
 
 CORE_DEVICE_MANIFEST = [
-    ("scripts/device/universal_cpe_unlock.sh", "/usr/bin/universal_cpe_unlock.sh", "0755"),
-    ("scripts/device/set_led.sh", "/usr/bin/set_led.sh", "0755"),
-    ("scripts/device/odu_watchdog.sh", "/usr/bin/odu_watchdog.sh", "0755"),
-    ("scripts/device/clat_hotplug.sh", "/usr/bin/clat_hotplug.sh", "0755"),
-    ("scripts/device/modem_reconnect.sh", "/usr/bin/modem_reconnect.sh", "0755"),
-    ("scripts/device/update_cellular_status.sh", "/usr/bin/update_cellular_status.sh", "0755"),
-    ("scripts/device/mstc_switch_inspect.sh", "/usr/bin/mstc_switch_inspect.sh", "0755"),
-    ("scripts/device/verify_odu.sh", "/usr/bin/verify_odu.sh", "0755"),
-    ("scripts/device/web_ports_setup.sh", "/usr/bin/web_ports_setup.sh", "0755"),
-    ("scripts/device/signal", "/usr/bin/signal", "0755"),
-    ("scripts/device/universal-cpe", "/etc/init.d/universal-cpe", "0755"),
+    ("scripts/device/core/universal_cpe_unlock.sh", "/usr/bin/universal_cpe_unlock.sh", "0755"),
+    ("scripts/device/core/set_led.sh", "/usr/bin/set_led.sh", "0755"),
+    ("scripts/device/core/odu_watchdog.sh", "/usr/bin/odu_watchdog.sh", "0755"),
+    ("scripts/device/core/verify_odu.sh", "/usr/bin/verify_odu.sh", "0755"),
+    ("scripts/device/core/web_ports_setup.sh", "/usr/bin/web_ports_setup.sh", "0755"),
+    ("scripts/device/core/signal", "/usr/bin/signal", "0755"),
+    ("scripts/device/core/universal-cpe", "/etc/init.d/universal-cpe", "0755"),
+    ("scripts/device/network/clat_hotplug.sh", "/usr/bin/clat_hotplug.sh", "0755"),
+    ("scripts/device/network/modem_reconnect.sh", "/usr/bin/modem_reconnect.sh", "0755"),
+    ("scripts/device/network/update_cellular_status.sh", "/usr/bin/update_cellular_status.sh", "0755"),
+    ("scripts/device/network/mstc_switch_inspect.sh", "/usr/bin/mstc_switch_inspect.sh", "0755"),
 ]
 
 
 def inspect_switch(transport: OduTransport, repo_root: pathlib.Path) -> str:
     """Run read-only AN8855 / swconfig inspection without modifying VLANs."""
-    local_script = repo_root / "scripts" / "device" / "mstc_switch_inspect.sh"
+    local_script = repo_root / "scripts" / "device" / "network" / "mstc_switch_inspect.sh"
     transport.upload_file(local_script, "/tmp/mstc_switch_inspect.sh", mode="0755", normalize_lf=True)
     res = transport.run(
         "/tmp/mstc_switch_inspect.sh /tmp/.odu_sw_inspect.txt >/dev/null 2>&1 && cat /tmp/.odu_sw_inspect.txt; rm -f /tmp/.odu_sw_inspect.txt /tmp/mstc_switch_inspect.sh",

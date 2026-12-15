@@ -327,7 +327,7 @@ def cmd_rollback(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="odu.py",
-        description="Airtel Zyxel NR7002 / AOD4101ZYR OpenWrt Customisation & SMS Toolkit",
+        description="Airtel Zyxel NR7002 / AOD4101ZYR OpenWrt Customisation & SMS Toolkit (for educational and research purposes only)",
     )
     ap.add_argument("--ip", default="192.168.0.1", help="ODU LAN IP address (default: 192.168.0.1)")
     ap.add_argument("--user", default="admin", help="SSH/WebUI admin username (default: admin)")

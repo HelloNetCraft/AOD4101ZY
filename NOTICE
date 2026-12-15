@@ -1,10 +1,14 @@
 AOD4101ZY OpenWrt & Customisation Toolkit
 ===========================================
 
+FOR EDUCATIONAL AND RESEARCH PURPOSES ONLY:
+This project is provided strictly for educational study, hardware/firmware
+interoperability research, and lawful administration of hardware you legally own.
+
 This repository contains newly authored tooling (`odu.py`, `src/`, installers,
 `sms_gateway/`, LuCI views, and documentation) licensed under the MIT License
 (see `LICENSE`), alongside adaptations of OpenWrt scripts and third-party notices
-documented in `THIRD_PARTY_NOTICES.md` and `ACKNOWLEDGEMENTS.md`.
+documented in `docs/THIRD_PARTY_NOTICES.md` and `docs/ACKNOWLEDGEMENTS.md`.
 
 Upstream Research Acknowledgements:
 1. dc-voltage/airtel-zyxel-4101-unlock (https://github.com/dc-voltage/airtel-zyxel-4101-unlock)

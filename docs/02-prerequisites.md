@@ -20,7 +20,7 @@
    ```powershell
    .\scripts\windows\check_env.ps1
    ```
-   Or double-click `START.bat` in the repository root.
+   Or double-click `airtel_AOD4101ZY.bat` in the repository root (interactive menu: `.\scripts\windows\START.bat`).
 
 ---
 

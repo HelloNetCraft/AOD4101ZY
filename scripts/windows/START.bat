@@ -1,6 +1,6 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 where powershell >nul 2>&1
 if errorlevel 1 (
     echo PowerShell not found. Run: python odu.py doctor

@@ -16,7 +16,7 @@ This project preserves existing third-party copyright notices and separates inde
 
 | File | Upstream / License | Modification Summary |
 |---|---|---|
-| `scripts/device/464xlat.sh` | OpenWrt `464xlat` netifd protocol handler (**GPL-2.0-only**) | Added `table prelocal` inbound IPv6 routing, `192.0.0.1/32` source binding, MTU `1400`/`TCPMSS 1340`, and idempotent NAT/forwarding rules. Remains under GPL-2.0. |
+| `scripts/device/network/464xlat.sh` | OpenWrt `464xlat` netifd protocol handler (**GPL-2.0-only**) | Added `table prelocal` inbound IPv6 routing, `192.0.0.1/32` source binding, MTU `1400`/`TCPMSS 1340`, and idempotent NAT/forwarding rules. Remains under GPL-2.0. |
 
 ---
 

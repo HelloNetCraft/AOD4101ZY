@@ -115,6 +115,14 @@ class TestCliIntegration(unittest.TestCase):
                 self.assertIn("/tmp/mstc_switch_inspect.sh", ft.uploaded_paths)
                 self.assertTrue(any("tar -xf - -C /" in cmd for cmd in ft.commands))
 
+    def test_all_packaged_manifest_sources_exist(self) -> None:
+        from luci.deployer import get_luci_manifest
+        from network.manager import CORE_DEVICE_MANIFEST
+        from sms.gateway import SMS_GATEWAY_MANIFEST
+
+        for rel_src, _, _ in list(CORE_DEVICE_MANIFEST) + list(get_luci_manifest()) + list(SMS_GATEWAY_MANIFEST):
+            self.assertTrue((ROOT / rel_src).is_file(), f"Missing manifest source: {rel_src}")
+
     def test_json_configs_valid(self) -> None:
         for p in (ROOT / "scripts" / "device" / "luci").glob("*.json"):
             data = json.loads(p.read_text(encoding="utf-8"))

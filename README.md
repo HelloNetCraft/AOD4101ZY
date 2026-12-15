@@ -5,6 +5,9 @@
 [![OpenWrt 21.02.7](https://img.shields.io/badge/OpenWrt-21.02.7-00B5E2.svg)](docs/06-openwrt-setup.md)
 [![Hardware: NR7002 / F4101](https://img.shields.io/badge/Target-NR7002%20%2F%20AOD4101ZYR-orange.svg)](docs/01-hardware-compatibility.md)
 
+> [!CAUTION]
+> **For Educational & Research Purposes Only:** This repository and all accompanying scripts are published strictly for educational study, hardware/firmware interoperability research, and lawful administration of devices you personally own. Do **not** use this project to violate carrier terms of service or modify equipment under an active ISP service agreement.
+
 OpenWrt customisation, dual-stack 464XLAT routing, custom LuCI modem UI, and persistent SIM **SMS Gateway** toolkit for the **Airtel Zyxel NR7002 / AOD4101ZYR (MitraStar F4101)** 5G ODU.
 
 ---
@@ -23,15 +26,12 @@ OpenWrt customisation, dual-stack 464XLAT routing, custom LuCI modem UI, and per
 
 ---
 
-## Quick Start (Automatic)
+## Quick Start
 
 **Requirements:** Python **3.8+** (`stdlib` only — no `pip install`), OpenSSH (`ssh`), and Ethernet connected to the ODU LAN (`192.168.0.1`).
 
-- **Windows (Automatic One-Click):** Double-click **[airtel_AOD4101ZY.bat](airtel_AOD4101ZY.bat)** or run:
-  ```bat
-  airtel_AOD4101ZY.bat
-  ```
-- **Windows Menu / Linux:** Run [START.bat](START.bat) (`install.ps1`) on Windows or `./install.sh doctor` on Linux.
+- **Windows (Automatic One-Click):** Run **[airtel_AOD4101ZY.bat](airtel_AOD4101ZY.bat)** (or menu launcher `scripts\windows\START.bat`).
+- **Linux / macOS:** Run `./scripts/linux/install.sh doctor`.
 
 ### CLI Workflow (`odu.py`)
 
@@ -40,22 +40,28 @@ python odu.py doctor          # Host & ODU connectivity check
 python odu.py unlock --apply  # Enable LAN SSH on stock WebUI (if port 22 is closed)
 python odu.py discover        # Verify exact NR7002 / AOD4101ZYR compatibility
 python odu.py backup          # Save SHA-256 verified backup into ./backups/
-python odu.py deploy --apply  # Deploy scripts, LuCI, firewall & SMS Gateway
+python odu.py deploy --apply  # Deploy customisation scripts, LuCI, firewall & SMS Gateway
 python odu.py verify          # Verify live SSH, LuCI, routes, ACS safety & SMS API
 python odu.py diagnostics     # Save redacted diagnostic report to ./diagnostics/
 ```
 
 ---
 
-## Included Features (All Verified on Hardware)
+## Repository Structure
 
-| Feature | Details | Docs |
-|---|---|---|
-| **LAN SSH & Backup/Rollback** | `RemMagSSH.cgi` LAN SSH enablement; `.tar.gz` + SHA-256 `manifest.json` rollback | [04](docs/04-ssh-unlock.md) · [05](docs/05-backup-and-recovery.md) |
-| **Dual-Stack & AN8855 Switch** | Dynamic `ccmni*` WAN, `464-clatd` IPv4 over IPv6, SLAAC/DHCPv4, router-ready | [08](docs/08-network-and-cellular.md) |
-| **Non-Disruptive ACS Safety** | Blocks TCP `7547` + DNS sinkholes while keeping `cm`/`ztr69`/`hachi` intact | [10](docs/10-acs-management.md) |
-| **LuCI + Modem UI** | LuCI on `:80`/`:443`, stock UI on `:8443`, CPU/Temp/5G, Band Manager & Cell Lock | [09](docs/09-luci-interface.md) |
-| **Physical SIM SMS Gateway** | `odu-smsd` daemon, SQLite DB, GSM-7/UCS-2/multipart & `/api/sms/*` REST API | [11](docs/11-sms-gateway.md) |
+```text
+AOD4101ZY/
+├── airtel_AOD4101ZY.bat   # Automatic Windows end-to-end installer
+├── odu.py                 # Cross-platform CLI entrypoint
+├── src/                   # Modular Python 3 stdlib toolkit
+├── scripts/
+│   ├── device/            # core/, network/, luci/, sms_gateway/
+│   ├── recovery/          # backup_odu.sh, restore_odu.sh
+│   ├── windows/           # START.bat, install.ps1, check_env.ps1
+│   └── linux/             # install.sh, check_env.sh
+├── docs/                  # 01..13 guides, changelog & third-party notices
+└── tests/                 # Unit, integration & secret-redaction tests
+```
 
 ---
 
@@ -68,7 +74,6 @@ python odu.py diagnostics     # Save redacted diagnostic report to ./diagnostics
 
 ---
 
-## Safety, Credits & License
+## Credits & License
 
-- **Safety:** Never flashes U-Boot/MTD partitions, never runs destructive VLAN wipes, and keeps vendor supervisors intact. Modify only hardware you legally own.
-- **Credits:** MIT License ([LICENSE](LICENSE)); upstream research attribution in [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md), [NOTICE](NOTICE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Published strictly for educational and research purposes under the [MIT License](LICENSE). See [NOTICE](NOTICE), [Acknowledgements](docs/ACKNOWLEDGEMENTS.md), [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md), and [Changelog](docs/CHANGELOG.md).

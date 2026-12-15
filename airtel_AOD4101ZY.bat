@@ -61,7 +61,8 @@ exit /b 1
 
 :args_done
 echo ============================================================================
-echo  Airtel Zyxel NR7002 / AOD4101ZYR - Automatic OpenWrt ^& SMS Setup
+echo  Airtel Zyxel NR7002 / AOD4101ZYR - Automatic OpenWrt Customisation ^& SMS
+echo  NOTE: Provided strictly for educational and hardware research purposes.
 echo  Target IP: %ODU_IP%   User: %ODU_USER%   SIM Mode: %SIM_MODE%
 echo ============================================================================
 echo.
