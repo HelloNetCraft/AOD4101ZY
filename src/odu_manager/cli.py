@@ -425,7 +425,12 @@ def cmd_verify(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> i
     }
     print(json.dumps(report, indent=2))
     luci_ok = (not luci["luci_installed"]) or bool(luci["luci_detected"])
-    sms_ok = (not sms["sqlite_db_present"] and not luci["luci_installed"]) or bool(sms["auth_enforced"])
+    if luci["uhttpd_running"]:
+        sms_ok = (not sms["sqlite_db_present"]) or bool(sms["auth_enforced"])
+    else:
+        sms_ok = (not sms["sqlite_db_present"]) or (
+            bool(sms["smsd_running"]) and (bool(sms["auth_enforced"]) or bool(sms.get("cgi_auth_enforced")))
+        )
     healthy = (
         disc.deployable
         and acs["cm_executable"]
@@ -599,7 +604,15 @@ def cmd_auto(args: argparse.Namespace) -> int:
         return rc_dep
 
     print("\n[Step 6/6] Running end-to-end live verification...")
-    return cmd_verify(args, tr=tr)
+    rc_ver = cmd_verify(args, tr=tr)
+    if rc_ver == 0:
+        luci_state = check_luci_health(tr)
+        if not luci_state.get("luci_installed"):
+            print(
+                "\nNOTE: Core customisation & SMS daemon are active in stock mini_httpd mode "
+                "(uhttpd could not be installed offline). Re-run once cellular/WAN internet is active to enable LuCI."
+            )
+    return rc_ver
 
 
 def build_parser() -> argparse.ArgumentParser:

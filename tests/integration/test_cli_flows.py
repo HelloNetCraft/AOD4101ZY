@@ -232,7 +232,23 @@ class TestCliIntegration(unittest.TestCase):
             if "OPENWRT_RELEASE" not in remote_cmd and "PORT_8443=" in remote_cmd:
                 return SSHResult(0, "HAS_UHTTPD=0\nUHTTPD=0\nRPCD=0\nPORT_8443=0\n", "")
             if "OPENWRT_RELEASE" not in remote_cmd and "DB_EXISTS=" in remote_cmd:
-                return SSHResult(0, "SMSD=0\nAT_SOCK=0\nDB_EXISTS=0\n{}\n", "")
+                return SSHResult(0, "SMSD=0\nAT_SOCK=0\nDB_EXISTS=0\nCGI_AUTH=0\n{}\n", "")
+            return FakeTransport.run(ft, remote_cmd, stdin_bytes, timeout, retries, batch_mode)
+
+        with patch.object(cli, "_transport_from_args", return_value=ft), patch.object(
+            ft, "http_probe", return_value=(404, "Not Found")
+        ), patch.object(ft, "run", side_effect=run_side):
+            rc = cli.main(["verify"])
+        self.assertEqual(rc, 0)
+
+    def test_verify_stock_mini_httpd_with_active_smsd_succeeds(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+
+        def run_side(remote_cmd, stdin_bytes=None, timeout=30, retries=1, batch_mode=False):
+            if "OPENWRT_RELEASE" not in remote_cmd and "PORT_8443=" in remote_cmd:
+                return SSHResult(0, "HAS_UHTTPD=0\nUHTTPD=0\nRPCD=1\nPORT_8443=0\n", "")
+            if "OPENWRT_RELEASE" not in remote_cmd and "DB_EXISTS=" in remote_cmd:
+                return SSHResult(0, 'SMSD=1\nAT_SOCK=1\nDB_EXISTS=1\nCGI_AUTH=1\n{"connected":true,"ready":true,"ims_registered":false,"counts":{"total":0}}\n', "")
             return FakeTransport.run(ft, remote_cmd, stdin_bytes, timeout, retries, batch_mode)
 
         with patch.object(cli, "_transport_from_args", return_value=ft), patch.object(

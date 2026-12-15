@@ -25,6 +25,7 @@ def verify_sms_service(transport: OduTransport) -> Dict[str, object]:
         "echo SMSD=$(pgrep -f '/usr/bin/odu-smsd' >/dev/null 2>&1 || ps | grep '/usr/bin/odu-smsd' | grep -v grep | wc -l); "
         "echo AT_SOCK=$([ -S /dev/adb_atci_socket ] && echo 1 || echo 0); "
         "echo DB_EXISTS=$([ -f /etc/odu_sms/sms.db ] && echo 1 || echo 0); "
+        "echo CGI_AUTH=$([ -x /www/cgi-bin/api ] && REQUEST_METHOD=GET REMOTE_ADDR=127.0.0.1 PATH_INFO=/api/sms/status /www/cgi-bin/api 2>/dev/null | grep -q '401 Unauthorized' && echo 1 || echo 0); "
         "cat /tmp/odu_sms_status.json 2>/dev/null || echo '{}'"
     )
     res = transport.run(cmd, timeout=15)
@@ -41,12 +42,14 @@ def verify_sms_service(transport: OduTransport) -> Dict[str, object]:
             kv[k.strip()] = v.strip()
 
     unauth_code, _ = transport.http_probe("/api/sms/status", https=False)
+    cgi_auth = kv.get("CGI_AUTH") == "1"
     return {
         "smsd_running": int(kv.get("SMSD", "0") or 0) > 0 or bool(status_json.get("connected")),
         "at_socket_present": kv.get("AT_SOCK") == "1",
         "sqlite_db_present": kv.get("DB_EXISTS") == "1",
         "unauth_api_code": unauth_code,
         "auth_enforced": unauth_code == 401,
+        "cgi_auth_enforced": cgi_auth or unauth_code == 401,
         "modem_ready": bool(status_json.get("ready")),
         "ims_registered": bool(status_json.get("ims_registered")),
         "message_counts": status_json.get("counts", {}),
