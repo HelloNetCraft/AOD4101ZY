@@ -122,6 +122,15 @@ class TestCliIntegration(unittest.TestCase):
             data = json.loads(p.read_text(encoding="utf-8"))
             self.assertIsInstance(data, dict)
 
+    def test_airtel_auto_batch_launcher_present(self) -> None:
+        bat = ROOT / "airtel_AOD4101ZY.bat"
+        self.assertTrue(bat.is_file())
+        raw = bat.read_bytes()
+        self.assertIn(b"\r\n", raw, "Windows .bat files must use CRLF line endings")
+        txt = raw.decode("utf-8")
+        for sub in ("doctor", "unlock --apply", "discover", "backup", "deploy", "verify"):
+            self.assertIn(sub, txt)
+
     def test_diagnostics_redacts_before_save(self) -> None:
         ft = FakeTransport(EXACT_PROBE)
         with tempfile.TemporaryDirectory() as td:

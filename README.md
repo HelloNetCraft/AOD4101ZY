@@ -58,10 +58,8 @@ This project consolidates verified reverse-engineering findings and production s
 
 **Prerequisites:** Python **3.8+** (`stdlib` only — no `pip install` needed), OpenSSH (`ssh`), and Ethernet connected to the ODU LAN (`192.168.0.1`).
 
-- **Windows:** Double-click [START.bat](START.bat) or run PowerShell:
-  ```powershell
-  .\install.ps1
-  ```
+- **Windows (Fully Automatic One-Click / Single Command):** Double-click **[airtel_AOD4101ZY.bat](airtel_AOD4101ZY.bat)** (or run `airtel_AOD4101ZY.bat --yes` in Command Prompt/PowerShell) to automatically check host tools, unlock LAN SSH if closed, verify hardware identity, take a SHA-256 backup, deploy OpenWrt scripts + LuCI + SMS Gateway, and verify connectivity.
+  - Interactive menu launcher: [START.bat](START.bat) or `.\install.ps1`
 - **Linux / macOS:**
   ```sh
   ./install.sh doctor

@@ -1,6 +1,26 @@
-# 07 — Automatic End-to-End Installation (`odu.py`)
+# 07 — Automatic End-to-End Installation (`odu.py` & `airtel_AOD4101ZY.bat`)
 
-`odu.py` implements the entire verified workflow in one standard-library Python CLI. Mutating steps default to **dry-run** and require `--apply`.
+`odu.py` implements the entire verified workflow in one standard-library Python CLI. Mutating steps default to **dry-run** and require `--apply`. For Windows users onboarding another unit of the same **NR7002 / AOD4101ZYR** model, [airtel_AOD4101ZY.bat](../airtel_AOD4101ZY.bat) automates Steps 1–6 in a single guided run.
+
+---
+
+## Automatic Windows Batch Installer (`airtel_AOD4101ZY.bat`)
+
+Run directly by double-clicking `airtel_AOD4101ZY.bat` or from Windows CMD / PowerShell:
+
+```bat
+REM Standard automatic deployment (unlocks SSH if closed, discovers, backs up, deploys LuCI + SMS, verifies)
+airtel_AOD4101ZY.bat
+
+REM Target a physical USIM (e.g. Jio SIM) with no confirmation pause
+airtel_AOD4101ZY.bat --sim 1 --yes
+
+REM Preview without modifying the ODU
+airtel_AOD4101ZY.bat --dry-run
+
+REM Also deploy optional LAN VoIP PBX (after installing asterisk via opkg)
+airtel_AOD4101ZY.bat --with-voip
+```
 
 ---
 
