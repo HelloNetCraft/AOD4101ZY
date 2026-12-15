@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import getpass
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import platform
 import shutil
 import sys
 import tarfile
+import time
 from typing import Dict, List, Optional, Tuple
 
 from backup.manager import create_backup, rollback_backup
@@ -41,6 +43,10 @@ def check_python_version() -> None:
         )
 
 
+def _resolve_password(args: argparse.Namespace) -> Optional[str]:
+    return getattr(args, "password", None) or os.environ.get("AOD4101ZY_PASSWORD") or os.environ.get("ZYXEL_PASSWORD")
+
+
 def _transport_from_args(args: argparse.Namespace) -> OduTransport:
     known_hosts = pathlib.Path(args.known_hosts) if args.known_hosts else (REPO_ROOT / "backups" / "known_hosts")
     return OduTransport(
@@ -49,7 +55,30 @@ def _transport_from_args(args: argparse.Namespace) -> OduTransport:
         port=args.ssh_port,
         known_hosts_path=known_hosts,
         strict_host_key=args.strict_host_key,
+        password=_resolve_password(args),
     )
+
+
+def _ensure_ssh_authenticated(tr: OduTransport, args: argparse.Namespace) -> bool:
+    """Authenticate cleanly once via key auth or single getpass prompt + SSH_ASKPASS."""
+    if tr.password is None:
+        probe = tr.run("echo SSH_OK", timeout=8, retries=0, batch_mode=True)
+        if probe.returncode == 0 and "SSH_OK" in probe.stdout:
+            return True
+        if not sys.stdin.isatty():
+            print(
+                f"ERROR: Password authentication required for {tr.user}@{tr.ip}; pass --password or run interactively.",
+                file=sys.stderr,
+            )
+            return False
+        tr.password = getpass.getpass(f"Enter ODU password for {tr.user}@{tr.ip}: ")
+
+    auth_chk = tr.run("echo SSH_OK", timeout=10, retries=0)
+    if auth_chk.returncode != 0 or "SSH_OK" not in auth_chk.stdout:
+        msg = auth_chk.stderr.strip() or f"SSH authentication failed (rc={auth_chk.returncode})"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        return False
+    return True
 
 
 def _build_tar(manifest: List[Tuple[str, str, str]]) -> Tuple[bytes, Dict[str, str]]:
@@ -86,7 +115,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         ports[port] = up
         print(f"  TCP {port:4d} ({label:12s}): {'OPEN' if up else 'CLOSED'}")
 
-    http_code, http_body = tr.http_probe("/cgi-bin/luci/")
+    http_code, _ = tr.http_probe("/cgi-bin/luci/")
     print(f"  HTTP /cgi-bin/luci/ : status={http_code}")
     if ports[22]:
         fp = tr.host_key_fingerprint()
@@ -100,11 +129,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if ok_host else 1
 
 
-def cmd_discover(args: argparse.Namespace) -> int:
-    tr = _transport_from_args(args)
+def cmd_discover(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> int:
+    tr = tr or _transport_from_args(args)
     if not tr.tcp_probe(args.ssh_port):
         print(f"ERROR: SSH port {args.ssh_port} is closed on {args.ip}. Run 'odu.py unlock --apply' first.", file=sys.stderr)
         return 2
+    if not _ensure_ssh_authenticated(tr, args):
+        return 1
     res = tr.run(DISCOVERY_SHELL_CMD, timeout=15)
     if res.returncode != 0:
         print(f"ERROR: SSH discovery failed: {res.stderr.strip()}", file=sys.stderr)
@@ -116,11 +147,13 @@ def cmd_discover(args: argparse.Namespace) -> int:
     return 0 if cls.deployable else 3
 
 
-def cmd_backup(args: argparse.Namespace) -> int:
-    tr = _transport_from_args(args)
+def cmd_backup(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> int:
+    tr = tr or _transport_from_args(args)
     if not tr.tcp_probe(args.ssh_port):
         print(f"ERROR: SSH port {args.ssh_port} is closed on {args.ip}.", file=sys.stderr)
         return 2
+    if not _ensure_ssh_authenticated(tr, args):
+        return 1
     summary = create_backup(tr, REPO_ROOT)
     print(json.dumps(summary, indent=2))
     return 0
@@ -134,7 +167,7 @@ def cmd_unlock(args: argparse.Namespace) -> int:
     result = enable_lan_ssh(
         ip=args.ip,
         user=args.user,
-        password=args.password,
+        password=_resolve_password(args),
         port=args.ssh_port,
         interface="LAN",
         https=args.https,
@@ -148,12 +181,11 @@ def cmd_unlock(args: argparse.Namespace) -> int:
     return 0 if result.get("ssh_open") or result.get("dump_only") else 1
 
 
-def cmd_deploy(args: argparse.Namespace) -> int:
-    tr = _transport_from_args(args)
-    if not tr.tcp_probe(args.ssh_port):
-        print(f"ERROR: SSH port {args.ssh_port} is closed on {args.ip}.", file=sys.stderr)
-        return 2
-
+def _run_deploy(
+    tr: OduTransport,
+    args: argparse.Namespace,
+    skip_backup: bool = False,
+) -> int:
     res_disc = tr.run(DISCOVERY_SHELL_CMD, timeout=15)
     if res_disc.returncode != 0:
         print(f"ERROR: Hardware discovery failed: {res_disc.stderr.strip()}", file=sys.stderr)
@@ -162,7 +194,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     if cls.status == "UNSUPPORTED_HARDWARE":
         print(f"REFUSED: {cls.status} -> {cls.reasons}", file=sys.stderr)
         return 3
-    if cls.status == "UNTESTED_FIRMWARE" and not args.force_untested:
+    if cls.status == "UNTESTED_FIRMWARE" and not getattr(args, "force_untested", False):
         print(f"REFUSED: {cls.status} -> pass --force-untested if verified manually: {cls.reasons}", file=sys.stderr)
         return 3
 
@@ -189,9 +221,10 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         print(f"REFUSED: Insufficient free space on /overlay ({free_kb} KB < 1024 KB).", file=sys.stderr)
         return 4
 
-    print("[1/4] Creating verified pre-deployment backup...")
-    bkp = create_backup(tr, REPO_ROOT)
-    print(f"      Backup verified: {bkp['archive_path']} ({bkp['member_count']} entries)")
+    if not skip_backup:
+        print("[1/4] Creating verified pre-deployment backup...")
+        bkp = create_backup(tr, REPO_ROOT)
+        print(f"      Backup verified: {bkp['archive_path']} ({bkp['member_count']} entries)")
 
     print("[2/4] Capturing read-only AN8855 switch inspection...")
     _ = inspect_switch(tr, REPO_ROOT)
@@ -224,7 +257,17 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_configure(args: argparse.Namespace) -> int:
+def cmd_deploy(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> int:
+    tr = tr or _transport_from_args(args)
+    if not tr.tcp_probe(args.ssh_port):
+        print(f"ERROR: SSH port {args.ssh_port} is closed on {args.ip}.", file=sys.stderr)
+        return 2
+    if not _ensure_ssh_authenticated(tr, args):
+        return 1
+    return _run_deploy(tr, args, skip_backup=False)
+
+
+def cmd_configure(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> int:
     conf_lines = [
         "# Generated by AOD4101ZY odu.py configure",
         f"USE_USIM={args.sim_mode}",
@@ -239,7 +282,9 @@ def cmd_configure(args: argparse.Namespace) -> int:
         print("\n[DRY-RUN] Re-run with '--apply' to write /etc/universal_cpe.conf and reload customisation script.")
         return 0
 
-    tr = _transport_from_args(args)
+    tr = tr or _transport_from_args(args)
+    if not _ensure_ssh_authenticated(tr, args):
+        return 1
     res = tr.run("cat > /etc/universal_cpe.conf && chmod 644 /etc/universal_cpe.conf && /usr/bin/universal_cpe_unlock.sh", stdin_bytes=conf_text.encode("utf-8"), timeout=90)
     if res.returncode != 0:
         print(f"ERROR: Configure failed: {res.stderr.strip()}", file=sys.stderr)
@@ -248,11 +293,13 @@ def cmd_configure(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_verify(args: argparse.Namespace) -> int:
-    tr = _transport_from_args(args)
+def cmd_verify(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> int:
+    tr = tr or _transport_from_args(args)
     if not tr.tcp_probe(args.ssh_port):
         print(f"ERROR: SSH port {args.ssh_port} is closed on {args.ip}.", file=sys.stderr)
         return 2
+    if not _ensure_ssh_authenticated(tr, args):
+        return 1
 
     disc = classify_device(parse_probe_output(tr.run(DISCOVERY_SHELL_CMD, timeout=15).stdout))
     net = check_cellular_and_routes(tr)
@@ -279,11 +326,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if healthy else 1
 
 
-def cmd_diagnostics(args: argparse.Namespace) -> int:
-    tr = _transport_from_args(args)
+def cmd_diagnostics(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> int:
+    tr = tr or _transport_from_args(args)
     if not tr.tcp_probe(args.ssh_port):
         print(f"ERROR: SSH port {args.ssh_port} is closed on {args.ip}.", file=sys.stderr)
         return 2
+    if not _ensure_ssh_authenticated(tr, args):
+        return 1
 
     diag_cmd = (
         "echo '=== OPENWRT & KERNEL ==='; uname -a; cat /etc/openwrt_release 2>/dev/null; "
@@ -306,22 +355,129 @@ def cmd_diagnostics(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_rollback(args: argparse.Namespace) -> int:
-    tr = _transport_from_args(args)
+def cmd_rollback(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> int:
+    tr = tr or _transport_from_args(args)
     if not tr.tcp_probe(args.ssh_port):
         print(f"ERROR: SSH port {args.ssh_port} is closed on {args.ip}.", file=sys.stderr)
         return 2
+    if not args.apply:
+        res = rollback_backup(
+            tr,
+            REPO_ROOT,
+            pathlib.Path(args.backup),
+            remove_sms=args.remove_sms,
+            dry_run=True,
+        )
+        print(json.dumps(res, indent=2))
+        print("\n[DRY-RUN] Re-run with '--apply' to restore configuration onto the ODU.")
+        return 0
+    if not _ensure_ssh_authenticated(tr, args):
+        return 1
     res = rollback_backup(
         tr,
         REPO_ROOT,
         pathlib.Path(args.backup),
         remove_sms=args.remove_sms,
-        dry_run=not args.apply,
+        dry_run=False,
     )
     print(json.dumps(res, indent=2))
-    if not args.apply:
-        print("\n[DRY-RUN] Re-run with '--apply' to restore configuration onto the ODU.")
     return 0
+
+
+def cmd_auto(args: argparse.Namespace) -> int:
+    """Single-session automated end-to-end onboarding (asks password ONCE)."""
+    print("[Step 1/6] Running host & ODU doctor preflight...")
+    if cmd_doctor(args) != 0:
+        return 1
+
+    tr = _transport_from_args(args)
+    ssh_open = tr.tcp_probe(args.ssh_port)
+    web_open = tr.tcp_probe(80) or tr.tcp_probe(443)
+    if not ssh_open and not web_open:
+        print(f"ERROR: ODU at {args.ip} is unreachable on SSH (22) and WebUI (80/443).", file=sys.stderr)
+        return 2
+
+    # Ask password ONCE upfront if not already authenticated via key
+    if tr.password is None:
+        need_pw = not ssh_open
+        if ssh_open:
+            probe = tr.run("echo SSH_OK", timeout=6, retries=0, batch_mode=True)
+            need_pw = not (probe.returncode == 0 and "SSH_OK" in probe.stdout)
+        if need_pw:
+            if not sys.stdin.isatty():
+                print(
+                    f"ERROR: Password required for {tr.user}@{tr.ip}; pass --password or run interactively.",
+                    file=sys.stderr,
+                )
+                return 1
+            tr.password = getpass.getpass(f"\nEnter ODU admin password ONCE for {tr.user}@{tr.ip}: ")
+
+    print(f"\n[Step 2/6] Checking SSH port {args.ssh_port} on {args.ip}...")
+    if not ssh_open:
+        if args.dry_run:
+            res_u = enable_lan_ssh(ip=args.ip, user=args.user, password=tr.password, dry_run=True)
+            print(json.dumps(res_u, indent=2))
+        else:
+            print("Enabling LAN SSH via stock WebUI (RemMagSSH.cgi)...")
+            try:
+                res_u = enable_lan_ssh(ip=args.ip, user=args.user, password=tr.password, https=False, dry_run=False)
+            except Exception:
+                res_u = enable_lan_ssh(ip=args.ip, user=args.user, password=tr.password, https=True, dry_run=False)
+            print(json.dumps(res_u, indent=2))
+            for _ in range(5):
+                if tr.tcp_probe(args.ssh_port):
+                    ssh_open = True
+                    break
+                time.sleep(1)
+            if not ssh_open:
+                print("ERROR: SSH port did not open after RemMagSSH.cgi submit.", file=sys.stderr)
+                return 1
+    else:
+        print(f"SSH TCP {args.ssh_port} is already OPEN.")
+
+    if args.dry_run:
+        args.apply = False
+        return _run_deploy(tr, args, skip_backup=False)
+
+    if not _ensure_ssh_authenticated(tr, args):
+        return 1
+
+    print("\n[Step 3/6] Verifying exact NR7002 / AOD4101ZYR hardware & firmware identity...")
+    rc_disc = cmd_discover(args, tr=tr)
+    if rc_disc != 0:
+        return rc_disc
+
+    if not args.yes and sys.stdin.isatty():
+        ans = input(f"\nProceed with verified backup and OpenWrt/SMS customisation on {args.ip}? [y/N]: ").strip().lower()
+        if ans not in ("y", "yes"):
+            print("Cancelled by user. No device changes were made.")
+            return 0
+
+    print("\n[Step 4/6] Creating mandatory local SHA-256 verified backup...")
+    rc_bkp = cmd_backup(args, tr=tr)
+    if rc_bkp != 0:
+        return rc_bkp
+
+    if args.sim != "auto" or args.apn:
+        print(f"\n[Step 4b] Configuring SIM/APN mode (sim={args.sim})...")
+        cfg_ns = argparse.Namespace(
+            sim_mode=args.sim,
+            apn=args.apn,
+            enable_adb_lan=False,
+            apply=True,
+        )
+        rc_cfg = cmd_configure(cfg_ns, tr=tr)
+        if rc_cfg != 0:
+            return rc_cfg
+
+    print("\n[Step 5/6] Deploying OpenWrt scripts, LuCI pages, dual-stack & SMS Gateway...")
+    dep_ns = argparse.Namespace(apply=True, force_untested=args.force_untested)
+    rc_dep = _run_deploy(tr, dep_ns, skip_backup=True)
+    if rc_dep != 0:
+        return rc_dep
+
+    print("\n[Step 6/6] Running end-to-end live verification...")
+    return cmd_verify(args, tr=tr)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -331,6 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--ip", default="192.168.0.1", help="ODU LAN IP address (default: 192.168.0.1)")
     ap.add_argument("--user", default="admin", help="SSH/WebUI admin username (default: admin)")
+    ap.add_argument("--password", default=None, help="ODU admin password (or prompt once via getpass)")
     ap.add_argument("--ssh-port", type=int, default=22, help="SSH TCP port (default: 22)")
     ap.add_argument("--known-hosts", default=None, help="Custom OpenSSH known_hosts path")
     ap.add_argument("--strict-host-key", action="store_true", help="Require pre-existing host key in known_hosts")
@@ -341,7 +498,6 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("backup", help="Create and SHA-256 verify a local timestamped backup")
 
     p_un = sub.add_parser("unlock", help="Enable LAN-only Dropbear SSH via stock RemMagSSH.cgi")
-    p_un.add_argument("--password", help="WebUI admin password (prompted securely if omitted)")
     p_un.add_argument("--https", action="store_true", help="Use HTTPS for stock WebUI")
     p_un.add_argument("--dump-only", action="store_true", help="Inspect form fields without modifying")
     p_un.add_argument("--apply", action="store_true", help="Execute live SSH unlock (default is dry-run)")
@@ -364,6 +520,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rb.add_argument("--remove-sms", action="store_true", help="Stop/disable odu-smsd during rollback")
     p_rb.add_argument("--apply", action="store_true", help="Execute live rollback (default is dry-run)")
 
+    p_au = sub.add_parser("auto", help="Automated end-to-end onboarding (prompts password ONCE)")
+    p_au.add_argument("--sim", default="auto", choices=["auto", "1", "0"], help="SIM slot (auto, 1 USIM, 0 eSIM)")
+    p_au.add_argument("--apn", default="", help="Optional APN override")
+    p_au.add_argument("--force-untested", action="store_true", help="Allow deployment on UNTESTED_FIRMWARE variants")
+    p_au.add_argument("--dry-run", action="store_true", help="Preview deployment without modifying ODU")
+    p_au.add_argument("--yes", action="store_true", help="Skip confirmation prompt after hardware check")
+
     return ap
 
 
@@ -381,6 +544,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "verify": cmd_verify,
         "diagnostics": cmd_diagnostics,
         "rollback": cmd_rollback,
+        "auto": cmd_auto,
     }
     try:
         return dispatch[args.command](args)

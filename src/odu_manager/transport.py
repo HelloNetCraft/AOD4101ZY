@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pathlib
 import socket
 import ssl
 import subprocess
+import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 
 class SSHResult:
@@ -32,6 +35,7 @@ class OduTransport:
         known_hosts_path: Optional[pathlib.Path] = None,
         strict_host_key: bool = False,
         connect_timeout: int = 6,
+        password: Optional[str] = None,
     ) -> None:
         self.ip = ip
         self.user = user
@@ -39,6 +43,7 @@ class OduTransport:
         self.known_hosts_path = known_hosts_path
         self.strict_host_key = strict_host_key
         self.connect_timeout = connect_timeout
+        self.password = password
 
     def _base_ssh_args(self, batch_mode: bool = False) -> List[str]:
         mode = "yes" if self.strict_host_key else "accept-new"
@@ -57,11 +62,52 @@ class OduTransport:
         ]
         if batch_mode:
             args.extend(["-o", "BatchMode=yes"])
+        elif self.password is not None:
+            args.extend(["-o", "NumberOfPasswordPrompts=1", "-o", "PubkeyAuthentication=no"])
         if self.known_hosts_path is not None:
             self.known_hosts_path.parent.mkdir(parents=True, exist_ok=True)
             args.extend(["-o", f"UserKnownHostsFile={self.known_hosts_path}"])
         args.append(f"{self.user}@{self.ip}")
         return args
+
+    @contextlib.contextmanager
+    def _askpass_env(self, batch_mode: bool = False) -> Iterator[Dict[str, str]]:
+        env = os.environ.copy()
+        if batch_mode or self.password is None:
+            yield env
+            return
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            py_exe = sys.executable
+            if os.name == "nt":
+                helper = td_path / "askpass.cmd"
+                helper.write_text(
+                    f'@echo off\r\n"{py_exe}" -c "import os,sys; sys.stdout.write(os.environ.get(\'ODU_ASKPASS_SECRET\',\'\')+\'\\n\')"\r\n',
+                    encoding="utf-8",
+                )
+                askpass_str = str(helper)
+                try:
+                    import ctypes
+                    buf = ctypes.create_unicode_buffer(512)
+                    if ctypes.windll.kernel32.GetShortPathNameW(askpass_str, buf, 512):
+                        askpass_str = buf.value
+                except Exception:
+                    pass
+            else:
+                helper = td_path / "askpass.sh"
+                helper.write_text(
+                    f'#!/bin/sh\nexec "{py_exe}" -c "import os,sys; sys.stdout.write(os.environ.get(\'ODU_ASKPASS_SECRET\',\'\')+\'\\n\')"\n',
+                    encoding="utf-8",
+                )
+                os.chmod(helper, 0o700)
+                askpass_str = str(helper)
+
+            env["SSH_ASKPASS"] = askpass_str
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env["DISPLAY"] = env.get("DISPLAY") or "1"
+            env["ODU_ASKPASS_SECRET"] = self.password
+            yield env
 
     def run(
         self,
@@ -75,12 +121,14 @@ class OduTransport:
         last_exc: Optional[Exception] = None
         for attempt in range(retries + 1):
             try:
-                proc = subprocess.run(
-                    cmd,
-                    input=stdin_bytes,
-                    capture_output=True,
-                    timeout=timeout,
-                )
+                with self._askpass_env(batch_mode=batch_mode) as env:
+                    proc = subprocess.run(
+                        cmd,
+                        input=stdin_bytes,
+                        env=env,
+                        capture_output=True,
+                        timeout=timeout,
+                    )
                 return SSHResult(
                     proc.returncode,
                     proc.stdout.decode("utf-8", errors="replace"),
@@ -95,7 +143,8 @@ class OduTransport:
 
     def run_bytes(self, remote_cmd: str, timeout: int = 60) -> Tuple[int, bytes, str]:
         cmd = self._base_ssh_args() + [remote_cmd]
-        proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        with self._askpass_env() as env:
+            proc = subprocess.run(cmd, env=env, capture_output=True, timeout=timeout)
         return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", errors="replace")
 
     def upload_file(
@@ -105,27 +154,25 @@ class OduTransport:
         mode: str = "0644",
         normalize_lf: bool = True,
     ) -> str:
+        """Atomically upload file, verify remote MD5, and move into place in one SSH call."""
         data = local_path.read_bytes()
         if normalize_lf:
             data = data.replace(b"\r\n", b"\n")
         expected_md5 = hashlib.md5(data).hexdigest()
         tmp_path = f"/tmp/.odu_up_{os.getpid()}_{local_path.name}"
 
-        res = self.run(
-            f"cat > '{tmp_path}' && chmod {mode} '{tmp_path}' && md5sum '{tmp_path}' | awk '{{print $1}}'",
-            stdin_bytes=data,
-            timeout=30,
+        remote_cmd = (
+            f"cat > '{tmp_path}' && chmod {mode} '{tmp_path}' && "
+            f"GOT=$(md5sum '{tmp_path}' | awk '{{print $1}}') && "
+            f"[ \"$GOT\" = '{expected_md5}' ] && "
+            f"mkdir -p \"$(dirname '{remote_path}')\" && mv '{tmp_path}' '{remote_path}' && echo \"$GOT\" || "
+            f"{{ rm -f '{tmp_path}'; exit 1; }}"
         )
+        res = self.run(remote_cmd, stdin_bytes=data, timeout=30)
         if res.returncode != 0:
-            raise RuntimeError(f"Upload failed for {remote_path}: {res.stderr.strip()}")
-        got_md5 = res.stdout.strip().splitlines()[-1].strip() if res.stdout.strip() else ""
-        if got_md5 != expected_md5:
-            self.run(f"rm -f '{tmp_path}'", timeout=10)
-            raise RuntimeError(f"MD5 mismatch uploading {remote_path}: expected={expected_md5} got={got_md5}")
-
-        mv = self.run(f"mkdir -p \"$(dirname '{remote_path}')\" && mv '{tmp_path}' '{remote_path}'", timeout=15)
-        if mv.returncode != 0:
-            raise RuntimeError(f"Install move failed for {remote_path}: {mv.stderr.strip()}")
+            raise RuntimeError(
+                f"Upload failed for {remote_path}: {res.stderr.strip() or res.stdout.strip()}"
+            )
         return expected_md5
 
     def tcp_probe(self, port: int, timeout: float = 1.5) -> bool:

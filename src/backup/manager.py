@@ -74,8 +74,8 @@ def create_backup(
     dest_dir = backups_dir / f"odu_backup_{ts}"
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    transport.upload_file(backup_script, "/tmp/backup_odu.sh", mode="0755", normalize_lf=True)
-    res = transport.run("/tmp/backup_odu.sh", timeout=90)
+    backup_bytes = backup_script.read_bytes().replace(b"\r\n", b"\n")
+    res = transport.run("sh -s", stdin_bytes=backup_bytes, timeout=90)
     if res.returncode != 0:
         raise RuntimeError(f"Remote backup_odu.sh failed (rc={res.returncode}): {res.stderr.strip()}")
 
@@ -86,8 +86,7 @@ def create_backup(
     if not archive_remote:
         raise RuntimeError(f"Could not parse BACKUP_ARCHIVE path from output:\n{res.stdout}")
 
-    rc, raw_bytes, err = transport.run_bytes(f"cat '{archive_remote}'", timeout=90)
-    transport.run(f"rm -f '{archive_remote}' /tmp/backup_odu.sh", timeout=15)
+    rc, raw_bytes, err = transport.run_bytes(f"cat '{archive_remote}' && rm -f '{archive_remote}'", timeout=90)
     if rc != 0 or not raw_bytes:
         raise RuntimeError(f"Failed to download {archive_remote}: {err.strip()}")
 

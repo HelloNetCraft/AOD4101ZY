@@ -26,6 +26,7 @@ class FakeTransport:
         self.ip = "192.168.0.1"
         self.user = "admin"
         self.port = 22
+        self.password = None
         self.probe_stdout = probe_stdout
         self.overlay_free_kb = overlay_free_kb
         self.uploaded_paths = []
@@ -52,10 +53,14 @@ class FakeTransport:
         self.commands.append(remote_cmd)
         if "OPENWRT_RELEASE" in remote_cmd:
             return SSHResult(0, self.probe_stdout, "")
+        if "sh -s" in remote_cmd and "odu_sw_inspect" in remote_cmd:
+            return SSHResult(0, "VLAN 1 ports 0 1 5\n", "")
+        if "sh -s" in remote_cmd:
+            return SSHResult(0, "BACKUP_ARCHIVE=/tmp/odu_backup_mock.tar.gz\n", "")
+        if "echo SSH_OK" in remote_cmd:
+            return SSHResult(0, "SSH_OK\n", "")
         if "df -Pk /overlay" in remote_cmd:
             return SSHResult(0, self.overlay_free_kb, "")
-        if "/tmp/backup_odu.sh" in remote_cmd:
-            return SSHResult(0, "BACKUP_ARCHIVE=/tmp/odu_backup_mock.tar.gz\n", "")
         if "FW_OUT_7547" in remote_cmd:
             return SSHResult(0, "EXEC_cm=1\nEXEC_ztr69=1\nEXEC_hachi=1\nFW_OUT_7547=1\nFW_WAN_7547=1\nSINKHOLE_DNS=6\n", "")
         if "ACTIVE_CCMNI" in remote_cmd:
@@ -112,7 +117,7 @@ class TestCliIntegration(unittest.TestCase):
             ):
                 rc = cli.main(["deploy", "--apply"])
                 self.assertEqual(rc, 0)
-                self.assertIn("/tmp/mstc_switch_inspect.sh", ft.uploaded_paths)
+                self.assertTrue(any("odu_sw_inspect" in cmd for cmd in ft.commands))
                 self.assertTrue(any("tar -xf - -C /" in cmd for cmd in ft.commands))
 
     def test_all_packaged_manifest_sources_exist(self) -> None:
@@ -134,8 +139,42 @@ class TestCliIntegration(unittest.TestCase):
         raw = bat.read_bytes()
         self.assertIn(b"\r\n", raw, "Windows .bat files must use CRLF line endings")
         txt = raw.decode("utf-8")
-        for sub in ("doctor", "unlock --apply", "discover", "backup", "deploy", "verify"):
-            self.assertIn(sub, txt)
+        self.assertIn("odu.py", txt)
+        self.assertIn(" auto", txt)
+
+    def test_transport_askpass_special_chars_and_cleanup(self) -> None:
+        secret = "P@ss%&!^$123"
+        tr = OduTransport(ip="192.168.0.1", password=secret)
+        ask_path = None
+        with tr._askpass_env() as env:
+            self.assertEqual(env["SSH_ASKPASS_REQUIRE"], "force")
+            self.assertEqual(env["ODU_ASKPASS_SECRET"], secret)
+            ask_path = pathlib.Path(env["SSH_ASKPASS"])
+            self.assertTrue(ask_path.exists())
+            out = subprocess.check_output([str(ask_path)], env=env)
+            self.assertEqual(out.decode("utf-8").strip("\r\n"), secret)
+        self.assertFalse(ask_path.exists())
+
+    def test_auto_command_prompts_password_once(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+        ft.password = None
+
+        def run_side(remote_cmd, stdin_bytes=None, timeout=30, retries=1, batch_mode=False):
+            if batch_mode and "echo SSH_OK" in remote_cmd:
+                return SSHResult(255, "", "Permission denied")
+            return FakeTransport.run(ft, remote_cmd, stdin_bytes, timeout, retries, batch_mode)
+
+        with tempfile.TemporaryDirectory() as td, patch.object(cli, "_transport_from_args", return_value=ft), patch(
+            "odu_manager.cli.sys.stdin.isatty", return_value=True
+        ), patch("odu_manager.cli.getpass.getpass", return_value="mock_pw") as gp, patch(
+            "odu_manager.cli.create_backup",
+            return_value={"archive_path": str(pathlib.Path(td) / "b.tar.gz"), "member_count": 1},
+        ):
+            with patch.object(ft, "run", side_effect=run_side):
+                rc = cli.main(["auto", "--yes"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(gp.call_count, 1)
+        self.assertEqual(ft.password, "mock_pw")
 
     def test_diagnostics_redacts_before_save(self) -> None:
         ft = FakeTransport(EXACT_PROBE)

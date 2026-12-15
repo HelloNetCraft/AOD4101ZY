@@ -26,9 +26,10 @@ CORE_DEVICE_MANIFEST = [
 def inspect_switch(transport: OduTransport, repo_root: pathlib.Path) -> str:
     """Run read-only AN8855 / swconfig inspection without modifying VLANs."""
     local_script = repo_root / "scripts" / "device" / "network" / "mstc_switch_inspect.sh"
-    transport.upload_file(local_script, "/tmp/mstc_switch_inspect.sh", mode="0755", normalize_lf=True)
+    script_bytes = local_script.read_bytes().replace(b"\r\n", b"\n")
     res = transport.run(
-        "/tmp/mstc_switch_inspect.sh /tmp/.odu_sw_inspect.txt >/dev/null 2>&1 && cat /tmp/.odu_sw_inspect.txt; rm -f /tmp/.odu_sw_inspect.txt /tmp/mstc_switch_inspect.sh",
+        "sh -s /tmp/.odu_sw_inspect.txt >/dev/null 2>&1 && cat /tmp/.odu_sw_inspect.txt; rm -f /tmp/.odu_sw_inspect.txt",
+        stdin_bytes=script_bytes,
         timeout=25,
     )
     return res.stdout.strip()
