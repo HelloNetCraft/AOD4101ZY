@@ -84,6 +84,20 @@ uci set uhttpd.main.cert='/etc/uhttpd.crt'
 uci set uhttpd.main.key='/etc/uhttpd.key'
 uci commit uhttpd 2>/dev/null || true
 
+# Ensure LuCI has a valid Bootstrap theme configured in UCI so dispatcher.lua never throws "No valid theme found"
+if [ -d /www/luci-static/bootstrap ]; then
+    [ -e /etc/uci-defaults/30_luci-theme-bootstrap ] && /bin/sh /etc/uci-defaults/30_luci-theme-bootstrap >/dev/null 2>&1 && rm -f /etc/uci-defaults/30_luci-theme-bootstrap || true
+    if ! uci -q get luci.themes.Bootstrap >/dev/null 2>&1; then
+        uci -q get luci.themes >/dev/null 2>&1 || uci set luci.themes='internal'
+        uci set luci.themes.Bootstrap='/luci-static/bootstrap'
+    fi
+    CUR_MEDIA=$(uci -q get luci.main.mediaurlbase 2>/dev/null || true)
+    if [ -z "$CUR_MEDIA" ] || [ ! -d "/www${CUR_MEDIA}" ]; then
+        uci set luci.main.mediaurlbase='/luci-static/bootstrap'
+    fi
+    uci commit luci 2>/dev/null || true
+fi
+
 if [ -x /etc/init.d/uhttpd ]; then
     /etc/init.d/uhttpd enable 2>/dev/null || true
     if ! netstat -tulnp 2>/dev/null | grep -E ':80[[:space:]]' | grep -q uhttpd || \

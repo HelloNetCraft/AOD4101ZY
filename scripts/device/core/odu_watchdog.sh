@@ -176,14 +176,23 @@ while true; do
     fi
 
     if [ "$V4_OK" = "1" ] || [ "$V6_OK" = "1" ]; then
-        # Plug-and-play LuCI auto-provisioning: once real SIM WAN comes online, install uhttpd if missing
-        if [ ! -x /usr/sbin/uhttpd ] && [ ! -f /tmp/.uhttpd_autoprov_done ] && command -v opkg >/dev/null 2>&1; then
+        # Plug-and-play LuCI auto-provisioning: once real SIM WAN comes online, install missing LuCI/uhttpd/ubus packages
+        LUCI_COMPLETE=0
+        if [ -x /usr/sbin/uhttpd ] && [ -f /usr/lib/uhttpd_ubus.so ] && \
+           [ -f /www/luci-static/bootstrap/cascade.css ] && \
+           [ -f /www/luci-static/resources/view/status/include/10_system.js ] && \
+           [ -f /www/luci-static/resources/view/network/interfaces.js ]; then
+            LUCI_COMPLETE=1
+        fi
+        if [ "$LUCI_COMPLETE" = "0" ] && [ ! -f /tmp/.uhttpd_autoprov_done ] && command -v opkg >/dev/null 2>&1; then
             AP_CNT=$(cat /tmp/.uhttpd_autoprov_cnt 2>/dev/null || echo 0)
             if [ "$AP_CNT" -lt 3 ] && nslookup downloads.openwrt.org >/dev/null 2>&1; then
                 echo $((AP_CNT + 1)) > /tmp/.uhttpd_autoprov_cnt
-                logger -t odu_watchdog "WAN online without uhttpd; auto-installing uhttpd/LuCI (attempt $((AP_CNT + 1)))"
-                if [ -f /etc/opkg.conf ] && ! grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null; then
-                    echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+                logger -t odu_watchdog "WAN online with incomplete LuCI; auto-installing uhttpd/theme/modules (attempt $((AP_CNT + 1)))"
+                if [ -f /etc/opkg.conf ]; then
+                    grep -q '^arch all ' /etc/opkg.conf 2>/dev/null || echo 'arch all 1' >> /etc/opkg.conf
+                    grep -q '^arch noarch ' /etc/opkg.conf 2>/dev/null || echo 'arch noarch 1' >> /etc/opkg.conf
+                    grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null || echo 'arch aarch64_generic 15' >> /etc/opkg.conf
                 fi
                 if [ -f /etc/opkg/distfeeds.conf ] && ! grep -q 'downloads\.openwrt\.org' /etc/opkg/distfeeds.conf 2>/dev/null; then
                     cat << 'FEEDEOF' >> /etc/opkg/distfeeds.conf
@@ -193,10 +202,11 @@ src/gz openwrt_packages https://downloads.openwrt.org/releases/21.02.7/packages/
 FEEDEOF
                 fi
                 opkg update >/dev/null 2>&1 || true
-                for pkg in uhttpd luci sqlite3-cli lua luci-lib-nixio luasocket libubus-lua; do
-                    [ "$pkg" = "uhttpd" ] && [ -x /usr/sbin/uhttpd ] && continue
-                    [ "$pkg" = "luci" ] && [ -f /www/cgi-bin/luci ] && continue
-                    opkg install "$pkg" >/dev/null 2>&1 || true
+                for pkg in uhttpd uhttpd-mod-ubus uhttpd-mod-lua libustream-openssl20201210 cgi-io rpcd-mod-file rpcd-mod-iwinfo rpcd-mod-luci rpcd-mod-rrdns luci-theme-bootstrap luci-mod-status luci-mod-network luci-mod-system luci-mod-admin-full luci-proto-ipv6 luci-app-firewall sqlite3-cli lua luci-lib-nixio luasocket libubus-lua; do
+                    opkg install "$pkg" >/dev/null 2>&1 || opkg install --force-depends "$pkg" >/dev/null 2>&1 || true
+                done
+                for d in /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
+                    [ -e "$d" ] && /bin/sh "$d" >/dev/null 2>&1 && rm -f "$d" || true
                 done
                 if [ -x /usr/sbin/uhttpd ] && command -v uci >/dev/null 2>&1; then
                     if ! uci -q get uhttpd.main >/dev/null 2>&1; then
@@ -230,7 +240,7 @@ UHEOF
                     rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
                     [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart </dev/null >/dev/null 2>&1 || true
                     [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart </dev/null >/dev/null 2>&1 || true
-                    touch /tmp/.uhttpd_autoprov_done
+                    [ -f /www/luci-static/bootstrap/cascade.css ] && [ -f /usr/lib/uhttpd_ubus.so ] && touch /tmp/.uhttpd_autoprov_done
                 fi
             fi
         fi

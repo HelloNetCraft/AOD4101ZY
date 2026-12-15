@@ -352,51 +352,134 @@ function Invoke-HttpProbe([string]$Path, [bool]$UseHttps = $false) {
     }
 }
 
-function Install-UhttpdViaPcRelay {
-    Write-Host "  [+] ODU lacks uhttpd; trying official OpenWrt 21.02.7 aarch64_generic feed via this PC..."
-    $baseUrl = "https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/base"
-    try {
-        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 -bor [System.Net.SecurityProtocolType]::Tls11 -bor [System.Net.SecurityProtocolType]::Tls
-        $wc = New-Object System.Net.WebClient
-        $wc.Headers.Add("User-Agent", "AOD4101ZY-Installer/1.0")
-        $pkgIndex = $wc.DownloadString("$baseUrl/Packages")
-    } catch {
-        Write-Host "      [!] PC cannot reach downloads.openwrt.org; watchdog will auto-install uhttpd once SIM WAN connects."
+function Install-LuciViaPcRelay {
+    $chkLuci = Invoke-OduSsh "[ -x /usr/sbin/uhttpd ] && [ -f /usr/lib/uhttpd_ubus.so ] && [ -f /www/luci-static/bootstrap/cascade.css ] && [ -f /usr/lib/lua/luci/view/themes/bootstrap/header.htm ] && [ -f /www/luci-static/resources/view/status/include/10_system.js ] && [ -f /www/luci-static/resources/view/network/interfaces.js ] && [ -f /www/luci-static/resources/view/system/system.js ] && [ -e /usr/lib/rpcd/luci.so -o -e /usr/libexec/rpcd/luci ] && echo LUCI_COMPLETE || echo LUCI_INCOMPLETE" -TimeoutSec 10 -Retries 1
+    if ($chkLuci.Stdout -match "LUCI_COMPLETE") {
+        Write-Host "  [+] Full OpenWrt LuCI stack already present on ODU."
         return
     }
+
+    Write-Host "  [+] Resolving missing OpenWrt 21.02.7 aarch64_generic LuCI/uhttpd/theme packages via this PC..."
+    $feeds = @(
+        @{ Name = "base"; Url = "https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/base" },
+        @{ Name = "luci"; Url = "https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/luci" },
+        @{ Name = "packages"; Url = "https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/packages" }
+    )
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 -bor [System.Net.SecurityProtocolType]::Tls11 -bor [System.Net.SecurityProtocolType]::Tls
+    $wc = New-Object System.Net.WebClient
+    $wc.Headers.Add("User-Agent", "AOD4101ZY-Installer/1.0")
     $pkgMeta = @{}
-    foreach ($blk in ($pkgIndex -split '(?:\r?\n){2,}')) {
-        $mName = [regex]::Match($blk, '(?m)^Package:\s*(\S+)')
-        $mFile = [regex]::Match($blk, '(?m)^Filename:\s*(\S+)')
-        $mSha  = [regex]::Match($blk, '(?m)^SHA256sum:\s*([0-9a-fA-F]{64})')
-        if ($mName.Success -and $mFile.Success -and $mSha.Success) {
-            $pkgMeta[$mName.Groups[1].Value] = @{ File = $mFile.Groups[1].Value; Sha = $mSha.Groups[1].Value.ToLowerInvariant() }
+    try {
+        foreach ($f in $feeds) {
+            $txt = $wc.DownloadString("$($f.Url)/Packages")
+            foreach ($blk in ($txt -split '(?:\r?\n){2,}')) {
+                $mName = [regex]::Match($blk, '(?m)^Package:\s*(\S+)')
+                $mFile = [regex]::Match($blk, '(?m)^Filename:\s*(\S+)')
+                $mSha  = [regex]::Match($blk, '(?m)^SHA256sum:\s*([0-9a-fA-F]{64})')
+                $mDep  = [regex]::Match($blk, '(?m)^Depends:\s*(.+)$')
+                if ($mName.Success -and $mFile.Success -and $mSha.Success) {
+                    $deps = @()
+                    if ($mDep.Success) {
+                        foreach ($d in ($mDep.Groups[1].Value -split ',')) {
+                            $dn = ($d.Trim() -split '\s+')[0]
+                            if ($dn) { $deps += $dn }
+                        }
+                    }
+                    $pkgMeta[$mName.Groups[1].Value] = @{
+                        FeedUrl = $f.Url
+                        File = $mFile.Groups[1].Value
+                        Sha  = $mSha.Groups[1].Value.ToLowerInvariant()
+                        Deps = $deps
+                    }
+                }
+            }
         }
+    } catch {
+        Write-Host "      [!] PC cannot reach downloads.openwrt.org ($($_.Exception.Message)); watchdog will auto-install LuCI once SIM connects."
+        return
     }
-    $wanted = @("uhttpd", "uhttpd-mod-ubus", "uhttpd-mod-lua", "libustream-openssl20201210", "libubox20210516", "libjson-c5", "libblobmsg-json20210516", "libjson-script20210516", "libubus20210630")
-    $installedRes = Invoke-OduSsh "opkg list-installed 2>/dev/null | cut -d' ' -f1" -TimeoutSec 15 -Retries 1
-    $installedSet = @{}
-    foreach ($ln in ($installedRes.Stdout -split "`r?`n")) {
+
+    $instRes = Invoke-OduSsh "opkg list-installed 2>/dev/null | cut -d' ' -f1; ls /lib/*.so* /usr/lib/*.so* /www/cgi-bin/luci /usr/sbin/uhttpd /usr/lib/uhttpd_ubus.so /www/luci-static/bootstrap/cascade.css /usr/lib/lua/luci/view/themes/bootstrap/header.htm /www/luci-static/resources/view/status/include/10_system.js /www/luci-static/resources/view/network/interfaces.js /www/luci-static/resources/view/system/system.js /usr/lib/rpcd/luci.so /usr/libexec/rpcd/luci /usr/sbin/rpcd 2>/dev/null" -TimeoutSec 15 -Retries 1
+    $haveText = $instRes.Stdout
+    $skip = @{}
+    foreach ($ln in ($haveText -split "`r?`n")) {
         $n = $ln.Trim()
-        if ($n) { $installedSet[$n] = $true }
+        if ($n -and $n -notmatch '^/') { $skip[$n] = $true }
     }
-    $toInstall = @()
-    foreach ($p in $wanted) {
-        if (-not $installedSet.ContainsKey($p) -and $pkgMeta.ContainsKey($p)) { $toInstall += $p }
+    if ($haveText -notmatch '/usr/sbin/uhttpd') { $skip.Remove("uhttpd") }
+    if ($haveText -notmatch '/usr/lib/uhttpd_ubus\.so') { $skip.Remove("uhttpd-mod-ubus") }
+    if ($haveText -notmatch '/www/luci-static/bootstrap/cascade\.css' -or $haveText -notmatch '/themes/bootstrap/header\.htm') { $skip.Remove("luci-theme-bootstrap") }
+    if ($haveText -notmatch '10_system\.js') { $skip.Remove("luci-mod-status") }
+    if ($haveText -notmatch 'interfaces\.js') { $skip.Remove("luci-mod-network") }
+    if ($haveText -notmatch 'system\.js') { $skip.Remove("luci-mod-system") }
+    if ($haveText -notmatch 'rpcd/luci') { $skip.Remove("rpcd-mod-luci") }
+    foreach ($core in @("libc", "kernel", "firewall", "libopenssl1.1", "libubox20210516", "libubus20210630", "libuci20130104", "libjson-c5", "libblobmsg-json20210516", "liblua5.1.5", "lua", "rpcd")) {
+        if ($core -eq "libopenssl1.1" -and $haveText -match 'libssl\.so') { $skip[$core] = $true }
+        elseif ($core -eq "libubox20210516" -and $haveText -match 'libubox\.so') { $skip[$core] = $true }
+        elseif ($core -eq "libubus20210630" -and $haveText -match 'libubus\.so') { $skip[$core] = $true }
+        elseif ($core -eq "libuci20130104" -and $haveText -match 'libuci\.so') { $skip[$core] = $true }
+        elseif ($core -eq "libjson-c5" -and $haveText -match 'libjson-c\.so') { $skip[$core] = $true }
+        elseif ($core -eq "libblobmsg-json20210516" -and $haveText -match 'libblobmsg_json\.so') { $skip[$core] = $true }
+        elseif ($core -in @("libc", "kernel", "firewall", "lua", "liblua5.1.5", "rpcd")) { $skip[$core] = $true }
     }
-    if ($toInstall.Count -eq 0) { return }
+    if ($haveText -match '/www/cgi-bin/luci') { $skip["luci-base"] = $true }
+
+    $roots = @(
+        "uhttpd", "uhttpd-mod-ubus", "uhttpd-mod-lua", "libustream-openssl20201210",
+        "cgi-io", "rpcd-mod-file", "rpcd-mod-iwinfo", "rpcd-mod-luci", "rpcd-mod-rrdns",
+        "luci-theme-bootstrap", "luci-mod-status", "luci-mod-network", "luci-mod-system",
+        "luci-mod-admin-full", "luci-proto-ipv6", "luci-app-firewall"
+    )
+    $visited = @{}
+    $order = New-Object System.Collections.Generic.List[string]
+    function Visit-Pkg([string]$p) {
+        if ($visited.ContainsKey($p) -or $skip.ContainsKey($p) -or $p -like 'kmod-*') { return }
+        if (-not $pkgMeta.ContainsKey($p)) { return }
+        $visited[$p] = $true
+        foreach ($d in $pkgMeta[$p].Deps) { Visit-Pkg $d }
+        [void]$order.Add($p)
+    }
+    foreach ($r in $roots) { Visit-Pkg $r }
+
+    if ($order.Count -eq 0) { return }
+    Write-Host ("      Downloading & SHA-256 verifying {0} OpenWrt packages: {1}" -f $order.Count, ($order -join ", "))
     [void](Invoke-OduSsh "rm -rf /tmp/.odu_ipks && mkdir -p /tmp/.odu_ipks" -TimeoutSec 10 -Retries 1)
-    foreach ($p in $toInstall) {
+    $fileOrder = New-Object System.Collections.Generic.List[string]
+    foreach ($p in $order) {
         $meta = $pkgMeta[$p]
-        $rawIpk = $wc.DownloadData("$baseUrl/$($meta.File)")
+        $rawIpk = $wc.DownloadData("$($meta.FeedUrl)/$($meta.File)")
         $sha = (([System.Security.Cryptography.SHA256]::Create()).ComputeHash($rawIpk) | ForEach-Object { $_.ToString("x2") }) -join ""
         if ($sha -ne $meta.Sha) { throw "SHA-256 mismatch downloading $($meta.File)" }
         $fname = Split-Path $meta.File -Leaf
         $upIpk = Invoke-OduSsh "cat > '/tmp/.odu_ipks/$fname'" -StdinBytes $rawIpk -TimeoutSec 30 -Retries 1
         if ($upIpk.Code -ne 0) { throw "Failed uploading $fname to ODU" }
+        [void]$fileOrder.Add($fname)
     }
-    $instCmd = "grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null || echo 'arch aarch64_generic 15' >> /etc/opkg.conf; opkg install /tmp/.odu_ipks/*.ipk >/tmp/.odu_opkg.log 2>&1 || opkg install --nodeps /tmp/.odu_ipks/*.ipk >>/tmp/.odu_opkg.log 2>&1 || true; rm -rf /tmp/.odu_ipks; [ -x /usr/sbin/uhttpd ] && echo UHTTPD_INSTALLED || cat /tmp/.odu_opkg.log"
-    $instRes = Invoke-OduSsh $instCmd -TimeoutSec 45 -Retries 1
+    $orderBytes = [System.Text.Encoding]::UTF8.GetBytes((($fileOrder -join "`n") + "`n"))
+    [void](Invoke-OduSsh "cat > /tmp/.odu_ipks/order.txt" -StdinBytes $orderBytes -TimeoutSec 10 -Retries 1)
+
+    $instCmd = @'
+grep -q '^arch all ' /etc/opkg.conf 2>/dev/null || echo 'arch all 1' >> /etc/opkg.conf
+grep -q '^arch noarch ' /etc/opkg.conf 2>/dev/null || echo 'arch noarch 1' >> /etc/opkg.conf
+grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null || echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+: > /tmp/.odu_opkg.log
+for f in $(cat /tmp/.odu_ipks/order.txt); do
+    [ -f "/tmp/.odu_ipks/$f" ] || continue
+    opkg install "/tmp/.odu_ipks/$f" >>/tmp/.odu_opkg.log 2>&1 || \
+    opkg install --force-depends --force-overwrite "/tmp/.odu_ipks/$f" >>/tmp/.odu_opkg.log 2>&1 || true
+done
+for d in /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
+    [ -e "$d" ] && /bin/sh "$d" >/dev/null 2>&1 && rm -f "$d" || true
+done
+rm -rf /tmp/.odu_ipks
+if [ -x /usr/sbin/uhttpd ] && [ -f /usr/lib/uhttpd_ubus.so ] && [ -f /www/luci-static/bootstrap/cascade.css ]; then
+    echo LUCI_STACK_OK
+else
+    echo LUCI_STACK_PARTIAL
+    tail -n 20 /tmp/.odu_opkg.log 2>/dev/null || true
+fi
+'@ -replace "`r`n", "`n"
+    $instRes = Invoke-OduSsh $instCmd -TimeoutSec 90 -Retries 1
     Write-Host ("      " + ($instRes.Stdout.Trim() -replace "`r?`n", "`n      "))
 }
 
@@ -604,12 +687,10 @@ echo "HAS_UHTTPD=$([ -x /usr/sbin/uhttpd ] && echo 1 || echo 0)"
         return 5
     }
 
-    if ($det["HAS_UHTTPD"] -ne "1") {
-        try {
-            Install-UhttpdViaPcRelay
-        } catch {
-            Write-Host "      [!] PC uhttpd relay skipped: $($_.Exception.Message)"
-        }
+    try {
+        Install-LuciViaPcRelay
+    } catch {
+        Write-Host "      [!] PC LuCI relay skipped: $($_.Exception.Message)"
     }
 
     Write-Host "  [4/4] Enabling Physical SIM, 464XLAT, LuCI (uhttpd) & SMS via detached runner..."
@@ -639,6 +720,12 @@ if [ "$RC" = "0" ]; then
 
     NEED_OPKG=""
     [ ! -x /usr/sbin/uhttpd ] && NEED_OPKG="$NEED_OPKG uhttpd"
+    [ ! -f /usr/lib/uhttpd_ubus.so ] && NEED_OPKG="$NEED_OPKG uhttpd-mod-ubus"
+    [ ! -f /www/luci-static/bootstrap/cascade.css ] && NEED_OPKG="$NEED_OPKG luci-theme-bootstrap"
+    [ ! -f /www/luci-static/resources/view/status/include/10_system.js ] && NEED_OPKG="$NEED_OPKG luci-mod-status"
+    [ ! -f /www/luci-static/resources/view/network/interfaces.js ] && NEED_OPKG="$NEED_OPKG luci-mod-network"
+    [ ! -f /www/luci-static/resources/view/system/system.js ] && NEED_OPKG="$NEED_OPKG luci-mod-system luci-mod-admin-full"
+    [ ! -e /usr/lib/rpcd/luci.so -a ! -e /usr/libexec/rpcd/luci ] && NEED_OPKG="$NEED_OPKG rpcd-mod-luci"
     [ ! -f /www/cgi-bin/luci ] && NEED_OPKG="$NEED_OPKG luci"
     command -v sqlite3 >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG sqlite3-cli"
     command -v lua >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG lua"
@@ -648,8 +735,10 @@ if [ "$RC" = "0" ]; then
 
     if [ -n "$NEED_OPKG" ] && command -v opkg >/dev/null 2>&1; then
         if [ "$WAN_UP" = "1" ] && nslookup downloads.openwrt.org >/dev/null 2>&1; then
-            if [ -f /etc/opkg.conf ] && ! grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null; then
-                echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+            if [ -f /etc/opkg.conf ]; then
+                grep -q '^arch all ' /etc/opkg.conf 2>/dev/null || echo 'arch all 1' >> /etc/opkg.conf
+                grep -q '^arch noarch ' /etc/opkg.conf 2>/dev/null || echo 'arch noarch 1' >> /etc/opkg.conf
+                grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null || echo 'arch aarch64_generic 15' >> /etc/opkg.conf
             fi
             if [ -f /etc/opkg/distfeeds.conf ] && ! grep -q 'downloads\.openwrt\.org' /etc/opkg/distfeeds.conf 2>/dev/null; then
                 cat << 'FEEDEOF' >> /etc/opkg/distfeeds.conf
@@ -660,7 +749,10 @@ FEEDEOF
             fi
             opkg update >/dev/null 2>&1 || true
             for pkg in $NEED_OPKG; do
-                opkg install "$pkg" >/dev/null 2>&1 || true
+                opkg install "$pkg" >/dev/null 2>&1 || opkg install --force-depends "$pkg" >/dev/null 2>&1 || true
+            done
+            for d in /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
+                [ -e "$d" ] && /bin/sh "$d" >/dev/null 2>&1 && rm -f "$d" || true
             done
         else
             echo "[!] INFO: No active SIM/WAN internet yet; watchdog will auto-install ($NEED_OPKG) once SIM connects."
@@ -769,6 +861,9 @@ echo "CGI_AUTH=$([ -x /www/cgi-bin/api ] && REQUEST_METHOD=GET REMOTE_ADDR=127.0
     $verRes = Invoke-OduSsh $verifyCmd -TimeoutSec 25 -Retries 1
     if ($verRes.Stdout.Trim()) { Write-Host $verRes.Stdout.Trim() }
 
+    $luciHtmlProbe = Invoke-HttpProbe "/cgi-bin/luci/" $false
+    $themeCssProbe = Invoke-HttpProbe "/luci-static/bootstrap/cascade.css" $false
+    $ubusProbe = Invoke-HttpProbe "/ubus" $false
     $smsHttp = Invoke-HttpProbe "/api/sms/status" $false
     $uhttpdUp = ($verRes.Stdout -match 'UHTTPD_RUNNING=1')
     $atSockUp = ($verRes.Stdout -match 'AT_SOCK=1')
@@ -776,9 +871,11 @@ echo "CGI_AUTH=$([ -x /www/cgi-bin/api ] && REQUEST_METHOD=GET REMOTE_ADDR=127.0
     $cgiOk = ($verRes.Stdout -match 'CGI_AUTH=1') -or ($smsHttp.Code -eq 401)
     $smsOk = (-not $atSockUp) -or ($smsdUp -and $cgiOk)
     $vendorSafe = ($verRes.Stdout -match 'CM_EXEC=1') -and ($verRes.Stdout -match 'ZTR69_EXEC=1') -and ($verRes.Stdout -match 'HACHI_EXEC=1')
+    $luciRenderedOk = (-not $uhttpdUp) -or ($luciHtmlProbe.Code -in @(200, 403) -and $luciHtmlProbe.Body -notmatch 'dispatcher\.lua:' -and $themeCssProbe.Code -eq 200 -and $ubusProbe.Code -notin @(0, 404))
 
+    Write-Host ("  HTTP /cgi-bin/luci/={0} | bootstrap/cascade.css={1} | /ubus={2} | /api/sms/status={3}" -f $luciHtmlProbe.Code, $themeCssProbe.Code, $ubusProbe.Code, $smsHttp.Code)
     Write-Host ""
-    if ($vendorSafe -and $smsOk) {
+    if ($vendorSafe -and $smsOk -and $luciRenderedOk) {
         Write-Host "============================================================================"
         Write-Host " SUCCESS: Standalone customisation deployed on $Ip (USE_USIM=$Sim)"
         if ($uhttpdUp) {
@@ -793,7 +890,7 @@ echo "CGI_AUTH=$([ -x /www/cgi-bin/api ] && REQUEST_METHOD=GET REMOTE_ADDR=127.0
         Write-Host "============================================================================"
         return 0
     } else {
-        Write-Host "[ERROR] Verification failed (vendorSafe=$vendorSafe, smsdUp=$smsdUp, cgiOk=$cgiOk, uhttpdUp=$uhttpdUp)." -ForegroundColor Red
+        Write-Host "[ERROR] Verification failed (vendorSafe=$vendorSafe, smsOk=$smsOk, uhttpdUp=$uhttpdUp, luciRenderedOk=$luciRenderedOk, luciHttp=$($luciHtmlProbe.Code), cssHttp=$($themeCssProbe.Code))." -ForegroundColor Red
         return 1
     }
 }

@@ -253,6 +253,12 @@ if [ "$RC" = "0" ]; then
     echo "[+] Checking OpenWrt LuCI & SMS runtime components..."
     NEED_OPKG=""
     [ ! -x /usr/sbin/uhttpd ] && NEED_OPKG="$NEED_OPKG uhttpd"
+    [ ! -f /usr/lib/uhttpd_ubus.so ] && NEED_OPKG="$NEED_OPKG uhttpd-mod-ubus"
+    [ ! -f /www/luci-static/bootstrap/cascade.css ] && NEED_OPKG="$NEED_OPKG luci-theme-bootstrap"
+    [ ! -f /www/luci-static/resources/view/status/include/10_system.js ] && NEED_OPKG="$NEED_OPKG luci-mod-status"
+    [ ! -f /www/luci-static/resources/view/network/interfaces.js ] && NEED_OPKG="$NEED_OPKG luci-mod-network"
+    [ ! -f /www/luci-static/resources/view/system/system.js ] && NEED_OPKG="$NEED_OPKG luci-mod-system luci-mod-admin-full"
+    [ ! -e /usr/lib/rpcd/luci.so -a ! -e /usr/libexec/rpcd/luci ] && NEED_OPKG="$NEED_OPKG rpcd-mod-luci"
     [ ! -f /www/cgi-bin/luci ] && NEED_OPKG="$NEED_OPKG luci"
     command -v sqlite3 >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG sqlite3-cli"
     command -v lua >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG lua"
@@ -262,12 +268,24 @@ if [ "$RC" = "0" ]; then
 
     if [ -n "$NEED_OPKG" ] && command -v opkg >/dev/null 2>&1; then
         if (ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1 || ping -6 -c 1 -W 3 2606:4700:4700::1111 >/dev/null 2>&1) && nslookup downloads.openwrt.org >/dev/null 2>&1; then
-            if [ -f /etc/opkg.conf ] && ! grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null; then
-                echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+            if [ -f /etc/opkg.conf ]; then
+                grep -q '^arch all ' /etc/opkg.conf 2>/dev/null || echo 'arch all 1' >> /etc/opkg.conf
+                grep -q '^arch noarch ' /etc/opkg.conf 2>/dev/null || echo 'arch noarch 1' >> /etc/opkg.conf
+                grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null || echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+            fi
+            if [ -f /etc/opkg/distfeeds.conf ] && ! grep -q 'downloads\.openwrt\.org' /etc/opkg/distfeeds.conf 2>/dev/null; then
+                cat << 'FEEDEOF' >> /etc/opkg/distfeeds.conf
+src/gz openwrt_base https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/base
+src/gz openwrt_luci https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/luci
+src/gz openwrt_packages https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/packages
+FEEDEOF
             fi
             opkg update >/dev/null 2>&1 || true
             for pkg in $NEED_OPKG; do
-                opkg install "$pkg" >/dev/null 2>&1 || true
+                opkg install "$pkg" >/dev/null 2>&1 || opkg install --force-depends "$pkg" >/dev/null 2>&1 || true
+            done
+            for d in /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
+                [ -e "$d" ] && /bin/sh "$d" >/dev/null 2>&1 && rm -f "$d" || true
             done
         else
             echo "[!] INFO: Package feed offline/unreachable; skipping opkg install for:$NEED_OPKG"
