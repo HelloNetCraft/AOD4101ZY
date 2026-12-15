@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "AOD4101ZY: OpenWrt Customisation, Dual-Stack Networking, SMS Gateway & LAN VoIP Toolkit"
+title: "AOD4101ZY: OpenWrt Customisation, Dual-Stack Networking & SMS Gateway Toolkit"
 message: "If you use this hardware documentation or automation toolkit, please cite it using this metadata."
 type: software
 authors:

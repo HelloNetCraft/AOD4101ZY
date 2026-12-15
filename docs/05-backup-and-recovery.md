@@ -32,9 +32,8 @@ Execute rollback onto the ODU:
 python odu.py rollback --backup backups/odu_backup_YYYYMMDD_HHMMSS/odu_backup_YYYYMMDD_HHMMSS.tar.gz --apply
 ```
 
-Optional flags:
+Optional flag:
 - `--remove-sms`: stops & disables `/etc/init.d/odu-smsd` during rollback.
-- `--remove-voip`: stops & disables `/etc/init.d/asterisk` during rollback.
 
 ---
 

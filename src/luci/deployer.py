@@ -7,8 +7,8 @@ from typing import Dict, List, Tuple
 from odu_manager.transport import OduTransport
 
 
-def get_luci_manifest(include_voip: bool = False) -> List[Tuple[str, str, str]]:
-    manifest = [
+def get_luci_manifest() -> List[Tuple[str, str, str]]:
+    return [
         ("scripts/device/luci/18_cpu.js", "/www/luci-static/resources/view/status/include/18_cpu.js", "0644"),
         ("scripts/device/luci/27_temperature.js", "/www/luci-static/resources/view/status/include/27_temperature.js", "0644"),
         ("scripts/device/luci/35_cellular.js", "/www/luci-static/resources/view/status/include/35_cellular.js", "0644"),
@@ -19,9 +19,6 @@ def get_luci_manifest(include_voip: bool = False) -> List[Tuple[str, str, str]]:
         ("scripts/device/luci/luci-app-odu-sms.json", "/usr/share/rpcd/acl.d/luci-app-odu-sms.json", "0644"),
         ("scripts/device/luci/luci-mod-modem.json", "/usr/share/luci/menu.d/luci-mod-modem.json", "0644"),
     ]
-    if include_voip:
-        manifest.append(("scripts/device/luci/voip.js", "/www/luci-static/resources/view/modem/voip.js", "0644"))
-    return manifest
 
 
 def check_luci_health(transport: OduTransport) -> Dict[str, object]:

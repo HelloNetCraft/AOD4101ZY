@@ -16,7 +16,6 @@
 | OpenWrt OS / Revision | **OpenWrt 21.02.7** (`r16847-f8282da11e`) / Vendor `AOD4101ZYR_1.5` | **VERIFIED ON HARDWARE** |
 | Linux Kernel | `5.4.238` | **VERIFIED ON HARDWARE** |
 | Wi-Fi Hardware | None (`iwinfo` absent; wired PoE ODU) | **VERIFIED ON HARDWARE** |
-| Cellular Voice / PCM Codec | **NOT AVAILABLE** (No ALSA `/dev/snd`, `+CAVIMS: 0`, unbound AFE) | **UNSUPPORTED (PROVEN ON HARDWARE)** |
 
 ---
 

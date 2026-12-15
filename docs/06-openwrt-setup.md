@@ -30,5 +30,4 @@ This repository does **not** redistribute binary `.ipk` files. If `opkg` feeds a
 
 - **Core LuCI & Firewall:** `luci`, `luci-ssl`, `px5g-wolfssl`, `firewall`, `luci-app-firewall`
 - **SMS Gateway Runtime:** `lua`, `luasocket`, `libubus-lua`, `luci-lib-nixio`, `luci-base`, `sqlite3-cli`
-- **Optional LAN VoIP (`--with-voip`):** `asterisk`, `asterisk-pjsip`, `asterisk-codec-ulaw`, `asterisk-codec-alaw`, `asterisk-app-echo`
 - **Optional LuCI Extras:** `luci-theme-openwrt-2020`, `luci-theme-material`, `luci-app-commands`, `luci-app-statistics`, `luci-app-vnstat2`

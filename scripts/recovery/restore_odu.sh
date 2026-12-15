@@ -1,23 +1,21 @@
 #!/bin/sh
 # ==============================================================================
 # Safe Rollback & Config Restoration Script for Airtel Zyxel NR7002 / AOD4101ZYR
-# Usage: restore_odu.sh /tmp/odu_restore.tar.gz [--remove-sms] [--remove-voip]
+# Usage: restore_odu.sh /tmp/odu_restore.tar.gz [--remove-sms]
 # ==============================================================================
 set -e
 
 ARCHIVE="$1"
 [ -n "$ARCHIVE" ] && [ -f "$ARCHIVE" ] || {
-    echo "Usage: $0 <backup_archive.tar.gz> [--remove-sms] [--remove-voip]" >&2
+    echo "Usage: $0 <backup_archive.tar.gz> [--remove-sms]" >&2
     exit 1
 }
 
 REMOVE_SMS=0
-REMOVE_VOIP=0
 shift || true
 for arg in "$@"; do
     case "$arg" in
         --remove-sms) REMOVE_SMS=1 ;;
-        --remove-voip) REMOVE_VOIP=1 ;;
     esac
 done
 
@@ -27,11 +25,6 @@ if [ -x /etc/init.d/universal-cpe ]; then
     /etc/init.d/universal-cpe disable 2>/dev/null || true
 fi
 rm -f /var/run/odu_watchdog.pid /var/run/universal_cpe_unlock.lock
-
-if [ "$REMOVE_VOIP" = "1" ] && [ -x /etc/init.d/asterisk ]; then
-    /etc/init.d/asterisk stop 2>/dev/null || true
-    /etc/init.d/asterisk disable 2>/dev/null || true
-fi
 
 if [ "$REMOVE_SMS" = "1" ] && [ -x /etc/init.d/odu-smsd ]; then
     /etc/init.d/odu-smsd stop 2>/dev/null || true

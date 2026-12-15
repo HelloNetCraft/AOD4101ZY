@@ -34,4 +34,3 @@
   - Pre-fills PCC/SCC values using strict `[0, 2, band]` `parseServingCells` logic.
   - After applying lock + `AT+CFUN=4 -> AT+CFUN=1`, invokes `/usr/bin/modem_reconnect.sh` automatically so data + `464-clatd` recover cleanly without manual intervention.
 - **SMS Gateway (`/admin/modem/sms` -> `sms.js`):** See [11-sms-gateway.md](11-sms-gateway.md).
-- **Local VoIP Phone (`/admin/modem/voip` -> `voip.js`, optional):** See [12-lan-voip.md](12-lan-voip.md).

@@ -62,8 +62,6 @@ class FakeTransport:
             return SSHResult(0, "ACTIVE_CCMNI=ccmni2\nHAS_CLAT=1\nV4_DEF=default dev 464-clatd\nV6_DEF=default dev ccmni2\nPING_V4=1\nPING_V6=1\nDNS_OK=1\n", "")
         if "SMSD=" in remote_cmd:
             return SSHResult(0, 'SMSD=1\nAT_SOCK=1\nDB_EXISTS=1\n{"connected":true,"ready":true,"ims_registered":true,"counts":{"total":2}}\n', "")
-        if "AST_BIN=" in remote_cmd:
-            return SSHResult(0, "AST_BIN=0\nAST_SOCK=0\nSIP_5060=0\n", "")
         if "INTERFACES & ROUTES" in remote_cmd:
             return SSHResult(0, "IMEI=123456789012345\ninet6 2409:40e2:111:222::1/64\n", "")
         return SSHResult(0, "OK\n", "")

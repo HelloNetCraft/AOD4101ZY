@@ -20,8 +20,7 @@ The following components were authored directly for the **AOD4101ZY** project:
 - `odu.py`, `src/*`, `START.bat`, `install.ps1`, `install.sh` — Pure Python 3 stdlib automation CLI, safety preflight/discovery/identity gating, SHA-256 backup/rollback, diagnostic secret redactor, and unit/integration test suite.
 - `scripts/device/sms_gateway/*` (`odu-smsd`, `pdu.lua`, `db.lua`, `api.lua`, `odu-smsd.init`) & `scripts/device/luci/sms.js` — Persistent AT-serialized multi-storage (`SM`+`ME`) SMS Gateway daemon, GSM-7/UCS-2/multipart UDH PDU codec, SQLite store, and authenticated LAN HTTP API.
 - `scripts/device/modem_reconnect.sh` & upgraded `scripts/device/luci/{bandmanager,celllock}.js` — Sequential `AT+EMMCHLCK` RAT-7/11/2 Cell Lock, ARFCN-anchored `parseServingCells` (`PCC`+`SCC`), and fast PDN/CLAT reconnect.
-- `scripts/device/setup_voip_pbx.sh`, `scripts/device/luci/voip.js`, and `android/ODU_Phone/` — Optional LAN Asterisk PJSIP local calling setup and Material 3 Android Kotlin client.
-- `docs/*` — Full NR7002/AOD4101ZYR hardware/software documentation, hardware voice limitation proof, and troubleshooting guides.
+- `docs/*` — Full NR7002/AOD4101ZYR hardware/software documentation, SMS Gateway docs, and troubleshooting guides.
 
 ---
 
@@ -29,5 +28,4 @@ The following components were authored directly for the **AOD4101ZY** project:
 
 - **OpenWrt Project** — Router Linux distribution (`21.02.7`), `procd`, UCI, `netifd`, `uhttpd`, `rpcd`, `fw3`, `nat46`/`464xlat`, and LuCI UI framework.
 - **Linux Kernel & MediaTek SoC Maintainers** — Kernel `5.4.238` and CCCI/ethernet infrastructure.
-- **Asterisk Project** & **Belledonne Communications (`linphone-sdk-android`)** — Optional LAN SIP/RTP server and Android PJSIP/SIP audio stack.
 - **SQLite (`libsqlite3`)**, **Lua 5.1**, **LuaSocket**, and **Dropbear SSH**.

@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report an issue with the AOD4101ZY toolkit, SMS gateway, networking, LuCI, or LAN VoIP.
+description: Report an issue with the AOD4101ZY toolkit, SMS gateway, networking, or LuCI.
 labels: ["bug"]
 body:
   - type: dropdown
@@ -12,7 +12,6 @@ body:
         - Cellular / Dual-Stack / 464XLAT / Switch
         - LuCI / Band Manager / Cell Lock
         - SMS Gateway (odu-smsd / API / UI)
-        - Optional LAN VoIP (Asterisk / ODU Phone)
         - Recovery / Rollback
     validations:
       required: true

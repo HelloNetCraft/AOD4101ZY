@@ -28,7 +28,6 @@ from network.manager import (
 from odu_manager.transport import OduTransport
 from security.redactor import redact_text
 from sms.gateway import SMS_GATEWAY_MANIFEST, verify_sms_service
-from voip.pbx import CELLULAR_VOICE_STATUS, VOIP_PBX_MANIFEST, verify_lan_voip
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -167,9 +166,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         print(f"REFUSED: {cls.status} -> pass --force-untested if verified manually: {cls.reasons}", file=sys.stderr)
         return 3
 
-    manifest = list(CORE_DEVICE_MANIFEST) + list(get_luci_manifest(include_voip=args.with_voip)) + list(SMS_GATEWAY_MANIFEST)
-    if args.with_voip:
-        manifest.extend(VOIP_PBX_MANIFEST)
+    manifest = list(CORE_DEVICE_MANIFEST) + list(get_luci_manifest()) + list(SMS_GATEWAY_MANIFEST)
 
     if not args.apply:
         print(
@@ -177,7 +174,6 @@ def cmd_deploy(args: argparse.Namespace) -> int:
                 {
                     "dry_run": True,
                     "classification": cls.status,
-                    "include_voip": args.with_voip,
                     "file_count": len(manifest),
                     "targets": [dst for _, dst, _ in manifest],
                     "note": "Re-run with '--apply' to back up, upload files with MD5 verification, and enable services.",
@@ -263,7 +259,6 @@ def cmd_verify(args: argparse.Namespace) -> int:
     acs = check_acs_and_vendor_safety(tr)
     luci = check_luci_health(tr)
     sms = verify_sms_service(tr)
-    voip = verify_lan_voip(tr)
 
     report = {
         "device": disc.to_dict(),
@@ -271,8 +266,6 @@ def cmd_verify(args: argparse.Namespace) -> int:
         "acs_and_vendor_safety": acs,
         "luci": luci,
         "sms_gateway": sms,
-        "lan_voip": voip,
-        "cellular_voice": CELLULAR_VOICE_STATUS,
     }
     print(json.dumps(report, indent=2))
     healthy = (
@@ -297,7 +290,7 @@ def cmd_diagnostics(args: argparse.Namespace) -> int:
         "echo '=== INTERFACES & ROUTES ==='; ip addr show; ip route show; ip -6 rule show; ip -6 route show; "
         "echo '=== SWITCH INSPECTION ==='; "
         "swconfig dev switch0 show 2>/dev/null || true; switch an8855 acl get en 2>/dev/null || true; "
-        "echo '=== PROCESSES ==='; ps w | grep -E 'uhttpd|mini_httpd|rpcd|dnsmasq|udhcpd|dropbear|odu|cm|ztr69|hachi|asterisk' | grep -v grep; "
+        "echo '=== PROCESSES ==='; ps w | grep -E 'uhttpd|mini_httpd|rpcd|dnsmasq|udhcpd|dropbear|odu|cm|ztr69|hachi' | grep -v grep; "
         "echo '=== SMS STATUS ==='; cat /tmp/odu_sms_status.json 2>/dev/null || true; "
         "echo '=== CELLULAR STATUS ==='; cat /tmp/cellular_status.json 2>/dev/null || true"
     )
@@ -323,7 +316,6 @@ def cmd_rollback(args: argparse.Namespace) -> int:
         REPO_ROOT,
         pathlib.Path(args.backup),
         remove_sms=args.remove_sms,
-        remove_voip=args.remove_voip,
         dry_run=not args.apply,
     )
     print(json.dumps(res, indent=2))
@@ -335,7 +327,7 @@ def cmd_rollback(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="odu.py",
-        description="Airtel Zyxel NR7002 / AOD4101ZYR OpenWrt Customisation, SMS & LAN VoIP Toolkit",
+        description="Airtel Zyxel NR7002 / AOD4101ZYR OpenWrt Customisation & SMS Toolkit",
     )
     ap.add_argument("--ip", default="192.168.0.1", help="ODU LAN IP address (default: 192.168.0.1)")
     ap.add_argument("--user", default="admin", help="SSH/WebUI admin username (default: admin)")
@@ -354,8 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_un.add_argument("--dump-only", action="store_true", help="Inspect form fields without modifying")
     p_un.add_argument("--apply", action="store_true", help="Execute live SSH unlock (default is dry-run)")
 
-    p_dep = sub.add_parser("deploy", help="Deploy verified OpenWrt scripts, LuCI, SMS (and optional VoIP)")
-    p_dep.add_argument("--with-voip", action="store_true", help="Include optional LAN Asterisk VoIP PBX scripts & UI")
+    p_dep = sub.add_parser("deploy", help="Deploy verified OpenWrt scripts, LuCI, and SMS Gateway")
     p_dep.add_argument("--force-untested", action="store_true", help="Allow deployment on UNTESTED_FIRMWARE variants")
     p_dep.add_argument("--apply", action="store_true", help="Execute live deployment (default is dry-run)")
 
@@ -365,13 +356,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--enable-adb-lan", action="store_true", help="Enable LAN-only ADB on port 5555")
     p_cfg.add_argument("--apply", action="store_true", help="Apply configuration live (default is dry-run)")
 
-    sub.add_parser("verify", help="Verify SSH, OpenWrt, LuCI, cellular routes, ACS blocks, SMS & VoIP")
+    sub.add_parser("verify", help="Verify SSH, OpenWrt, LuCI, cellular routes, ACS blocks & SMS")
     sub.add_parser("diagnostics", help="Collect redacted hardware, network, switch & SMS diagnostics")
 
     p_rb = sub.add_parser("rollback", help="Restore backed-up configuration onto ODU")
     p_rb.add_argument("--backup", required=True, help="Path to verified .tar.gz backup archive")
     p_rb.add_argument("--remove-sms", action="store_true", help="Stop/disable odu-smsd during rollback")
-    p_rb.add_argument("--remove-voip", action="store_true", help="Stop/disable Asterisk during rollback")
     p_rb.add_argument("--apply", action="store_true", help="Execute live rollback (default is dry-run)")
 
     return ap

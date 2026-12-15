@@ -139,6 +139,5 @@ DISCOVERY_SHELL_CMD = (
     "echo HAS_SWITCH=$(command -v switch >/dev/null 2>&1 && echo 1 || echo 0); "
     "echo HAS_SWCONFIG=$(command -v swconfig >/dev/null 2>&1 && echo 1 || echo 0); "
     "echo HAS_NAT46=$([ -r /proc/net/nat46/control ] && echo 1 || echo 0); "
-    "echo HAS_SMSD=$([ -x /usr/bin/odu-smsd ] && echo 1 || echo 0); "
-    "echo HAS_ASTERISK=$(command -v asterisk >/dev/null 2>&1 && echo 1 || echo 0)"
+    "echo HAS_SMSD=$([ -x /usr/bin/odu-smsd ] && echo 1 || echo 0)"
 )

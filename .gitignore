@@ -8,7 +8,6 @@ diagnostics/
 *.pcap
 known_hosts
 api_token
-voip_accounts.json
 *.db
 *.sqlite
 *.sqlite3
@@ -17,9 +16,6 @@ voip_accounts.json
 *.key
 *.pem
 *.crt
-*.p12
-*.jks
-*.keystore
 
 # Python artifacts
 __pycache__/
@@ -31,14 +27,6 @@ htmlcov/
 *.egg-info/
 dist/
 build/
-
-# Android / Gradle build outputs & local environment
-android/**/.gradle/
-android/**/build/
-android/**/local.properties
-*.apk
-*.aab
-.idea/
 
 # OS / Editor files
 .DS_Store

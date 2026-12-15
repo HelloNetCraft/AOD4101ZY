@@ -118,7 +118,6 @@ def rollback_backup(
     repo_root: pathlib.Path,
     archive_path: pathlib.Path,
     remove_sms: bool = False,
-    remove_voip: bool = False,
     dry_run: bool = True,
 ) -> Dict[str, object]:
     """Verify backup integrity and restore backed-up configs onto ODU."""
@@ -130,8 +129,6 @@ def rollback_backup(
     flags = []
     if remove_sms:
         flags.append("--remove-sms")
-    if remove_voip:
-        flags.append("--remove-voip")
 
     if dry_run:
         return {

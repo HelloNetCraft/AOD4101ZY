@@ -5,7 +5,6 @@ cd /d "%~dp0"
 set "ODU_IP=192.168.0.1"
 set "ODU_USER=admin"
 set "SIM_MODE=auto"
-set "VOIP_FLAG="
 set "DRY_RUN=0"
 set "AUTO_YES=0"
 
@@ -26,11 +25,6 @@ if /I "%~1"=="--sim" (
     shift & shift
     goto parse_args
 )
-if /I "%~1"=="--with-voip" (
-    set "VOIP_FLAG=--with-voip"
-    shift
-    goto parse_args
-)
 if /I "%~1"=="--dry-run" (
     set "DRY_RUN=1"
     shift
@@ -48,15 +42,15 @@ goto show_help_err
 
 :show_help
 echo.
-echo Usage: airtel_AOD4101ZY.bat [--ip 192.168.0.1] [--user admin] [--sim auto^|1^|0] [--with-voip] [--dry-run] [--yes]
+echo Usage: airtel_AOD4101ZY.bat [--ip 192.168.0.1] [--user admin] [--sim auto^|1^|0] [--dry-run] [--yes]
 echo.
 echo Automated end-to-end installer for Airtel Zyxel NR7002 / AOD4101ZYR (MitraStar F4101^):
 echo   1. Checks Windows Python 3.8+, OpenSSH client, and ODU LAN reachability
-echo   2. Automatically unlocks LAN SSH (TCP 22) via RemMagSSH.cgi if closed
+echo   2. Automatically enables LAN SSH (TCP 22) via RemMagSSH.cgi if closed
 echo   3. Validates exact NR7002 / AOD4101ZYR hardware/firmware compatibility
 echo   4. Takes a mandatory SHA-256 verified backup into .\backups\
 echo   5. Deploys OpenWrt customisation, 464XLAT/dual-stack, AN8855 ACL uncap, LuCI ^& SMS Gateway
-echo   6. Optionally configures SIM slot (--sim auto^|1^|0) and LAN VoIP (--with-voip)
+echo   6. Optionally configures SIM slot (--sim auto^|1^|0)
 echo   7. Verifies live connectivity, LuCI, ACS safety, and SMS API
 echo.
 exit /b 0
@@ -127,7 +121,7 @@ if errorlevel 1 (
 if "%DRY_RUN%"=="1" (
     echo.
     echo [DRY-RUN] Previewing deployment manifest without modifying %ODU_IP%...
-    %PY_CMD% odu.py --ip "%ODU_IP%" --user "%ODU_USER%" deploy %VOIP_FLAG%
+    %PY_CMD% odu.py --ip "%ODU_IP%" --user "%ODU_USER%" deploy
     exit /b %errorlevel%
 )
 
@@ -170,7 +164,7 @@ if /I not "%SIM_MODE%"=="auto" (
 
 echo.
 echo [Step 5/6] Deploying OpenWrt scripts, LuCI pages, dual-stack ^& SMS Gateway...
-%PY_CMD% odu.py --ip "%ODU_IP%" --user "%ODU_USER%" deploy %VOIP_FLAG% --apply
+%PY_CMD% odu.py --ip "%ODU_IP%" --user "%ODU_USER%" deploy --apply
 if errorlevel 1 (
     echo [ERROR] Deployment failed. Use .\backups\ archive with "odu.py rollback" if needed.
     pause
