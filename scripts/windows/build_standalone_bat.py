@@ -569,15 +569,17 @@ if ! sh -n /usr/bin/universal_cpe_unlock.sh || ! /usr/bin/universal_cpe_unlock.s
 fi
 
 if [ "$RC" = "0" ]; then
-    echo "[+] Checking WAN connectivity after SIM activation before configuring LuCI/uhttpd..."
+    echo "[+] Checking WAN connectivity before LuCI/uhttpd setup..."
     WAN_UP=0
-    for _w in 1 2 3 4 5; do
-        if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || ping -6 -c 1 -W 2 2606:4700:4700::1111 >/dev/null 2>&1; then
-            WAN_UP=1
-            break
-        fi
-        sleep 3
-    done
+    if ip addr show 2>/dev/null | grep -A4 'ccmni' | grep -q 'scope global'; then
+        for _w in 1 2 3; do
+            if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || ping -6 -c 1 -W 2 2606:4700:4700::1111 >/dev/null 2>&1; then
+                WAN_UP=1
+                break
+            fi
+            sleep 3
+        done
+    fi
 
     NEED_OPKG=""
     [ ! -x /usr/sbin/uhttpd ] && NEED_OPKG="$NEED_OPKG uhttpd"
@@ -605,7 +607,7 @@ FEEDEOF
                 opkg install "$pkg" >/dev/null 2>&1 || true
             done
         else
-            echo "[!] INFO: Cellular/WAN feed offline; skipped opkg install for:$NEED_OPKG"
+            echo "[!] INFO: No active SIM/WAN internet yet; watchdog will auto-install ($NEED_OPKG) once SIM connects."
         fi
     fi
 
@@ -728,7 +730,8 @@ echo "CGI_AUTH=$([ -x /www/cgi-bin/api ] && REQUEST_METHOD=GET REMOTE_ADDR=127.0
             Write-Host " SMS Gateway  : http://$Ip/cgi-bin/luci/admin/modem/sms"
             Write-Host " Airtel WebUI : https://$Ip`:8443/"
         } else {
-            Write-Host " Stock WebUI  : http://$Ip/ (uhttpd offline; re-run once SIM internet is active for LuCI)"
+            Write-Host " Plug & Play  : Ready! Insert physical SIM anytime (WAN, 464XLAT, SMS & LuCI auto-activate)"
+            Write-Host " Stock WebUI  : http://$Ip/ (LuCI auto-installs once inserted SIM gets internet)"
         }
         Write-Host " Backup Saved : $localArch"
         Write-Host "============================================================================"

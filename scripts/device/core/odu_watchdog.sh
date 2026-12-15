@@ -175,6 +175,67 @@ while true; do
         V6_OK=1
     fi
 
+    if [ "$V4_OK" = "1" ] || [ "$V6_OK" = "1" ]; then
+        # Plug-and-play LuCI auto-provisioning: once real SIM WAN comes online, install uhttpd if missing
+        if [ ! -x /usr/sbin/uhttpd ] && [ ! -f /tmp/.uhttpd_autoprov_done ] && command -v opkg >/dev/null 2>&1; then
+            AP_CNT=$(cat /tmp/.uhttpd_autoprov_cnt 2>/dev/null || echo 0)
+            if [ "$AP_CNT" -lt 3 ] && nslookup downloads.openwrt.org >/dev/null 2>&1; then
+                echo $((AP_CNT + 1)) > /tmp/.uhttpd_autoprov_cnt
+                logger -t odu_watchdog "WAN online without uhttpd; auto-installing uhttpd/LuCI (attempt $((AP_CNT + 1)))"
+                if [ -f /etc/opkg.conf ] && ! grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null; then
+                    echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+                fi
+                if [ -f /etc/opkg/distfeeds.conf ] && ! grep -q 'downloads\.openwrt\.org' /etc/opkg/distfeeds.conf 2>/dev/null; then
+                    cat << 'FEEDEOF' >> /etc/opkg/distfeeds.conf
+src/gz openwrt_base https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_cortex-a55/base
+src/gz openwrt_luci https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_cortex-a55/luci
+src/gz openwrt_packages https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_cortex-a55/packages
+FEEDEOF
+                fi
+                opkg update >/dev/null 2>&1 || true
+                for pkg in uhttpd luci sqlite3-cli lua luci-lib-nixio luasocket libubus-lua; do
+                    [ "$pkg" = "uhttpd" ] && [ -x /usr/sbin/uhttpd ] && continue
+                    [ "$pkg" = "luci" ] && [ -f /www/cgi-bin/luci ] && continue
+                    opkg install "$pkg" >/dev/null 2>&1 || true
+                done
+                if [ -x /usr/sbin/uhttpd ] && command -v uci >/dev/null 2>&1; then
+                    if ! uci -q get uhttpd.main >/dev/null 2>&1; then
+                        cat << 'UHEOF' > /etc/config/uhttpd
+config uhttpd 'main'
+	list listen_http '0.0.0.0:80'
+	list listen_http '[::]:80'
+	list listen_https '0.0.0.0:443'
+	list listen_https '[::]:443'
+	option redirect_https '0'
+	option home '/www'
+	option rfc1918_filter '1'
+	option max_requests '3'
+	option max_connections '100'
+	option cert '/etc/uhttpd.crt'
+	option key '/etc/uhttpd.key'
+	option cgi_prefix '/cgi-bin'
+	list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'
+	option script_timeout '60'
+	option network_timeout '30'
+	option http_keepalive '20'
+	option tcp_keepalive '1'
+	option ubus_prefix '/ubus'
+	option error_page '/cgi-bin/api'
+UHEOF
+                    fi
+                    uci set uhttpd.main.error_page='/cgi-bin/api'
+                    uci set uhttpd.main.rfc1918_filter='1'
+                    uci commit uhttpd
+                    [ -x /usr/bin/web_ports_setup.sh ] && /usr/bin/web_ports_setup.sh </dev/null >/dev/null 2>&1 || true
+                    rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+                    [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart </dev/null >/dev/null 2>&1 || true
+                    [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart </dev/null >/dev/null 2>&1 || true
+                    touch /tmp/.uhttpd_autoprov_done
+                fi
+            fi
+        fi
+    fi
+
     if [ "$V4_OK" = "1" ] && [ "$V6_OK" = "1" ]; then
         if [ "$FAIL_COUNT" -ne 0 ] && [ -x /usr/bin/set_led.sh ]; then
             /usr/bin/set_led.sh green >/dev/null 2>&1 || true
@@ -204,12 +265,17 @@ while true; do
 
     if { [ "$HAS_CCMNI_IP" = "0" ] && { [ "$BOOT_FAST_TICKS" -gt 0 ] || [ "$DIFF" -ge 30 ]; }; } || \
        { [ "$FAIL_COUNT" -ge 2 ] && [ "$DIFF" -ge 120 ]; }; then
-        if [ "$HAS_CCMNI_IP" = "0" ] && [ -x /usr/bin/universal_cpe_unlock.sh ]; then
-            logger -t odu_watchdog "No active cellular IP on ccmni* (v4=$V4_OK v6=$V6_OK count=$FAIL_COUNT); re-establishing SIM/PDN safely"
-            START_WATCHDOG=0 /usr/bin/universal_cpe_unlock.sh >/dev/null 2>&1 || true
+        NEED_UNLOCK=0
+        [ "$HAS_CCMNI_IP" = "0" ] && NEED_UNLOCK=1
+        if [ "$V4_OK" = "0" ] && [ "$V6_OK" = "0" ] && grep -q '^USE_USIM=1$' /etc/universal_cpe.conf 2>/dev/null; then
+            NEED_UNLOCK=1
+        fi
+        if [ "$NEED_UNLOCK" = "1" ] && [ -x /usr/bin/universal_cpe_unlock.sh ]; then
+            logger -t odu_watchdog "Cellular link missing/offline (ccmni_ip=$HAS_CCMNI_IP v4=$V4_OK v6=$V6_OK count=$FAIL_COUNT); re-establishing SIM/PDN safely"
+            START_WATCHDOG=0 /usr/bin/universal_cpe_unlock.sh </dev/null >/dev/null 2>&1 || true
         elif [ -x /usr/bin/clat_hotplug.sh ]; then
             logger -t odu_watchdog "Connectivity degraded (v4=$V4_OK v6=$V6_OK count=$FAIL_COUNT); re-aligning 464XLAT routes safely"
-            /usr/bin/clat_hotplug.sh >/dev/null 2>&1 || true
+            /usr/bin/clat_hotplug.sh </dev/null >/dev/null 2>&1 || true
         fi
         LAST_FIX_TS="$NOW_TS"
         FAIL_COUNT=0
