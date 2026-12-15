@@ -124,7 +124,7 @@ while true; do
         done
     fi
     if [ "$NEED_DNS_RESTART" = "1" ] || ! pidof dnsmasq >/dev/null 2>&1 || ps | grep -v grep | grep -q 'dnsmasq --interface=br0'; then
-        killall dnsmasq 2>/dev/null || true
+        killall -9 dnsmasq 2>/dev/null || true
         sleep 1
         dnsmasq --conf-file=/etc/dnsmasq.conf >/dev/null 2>&1 || true
     fi
@@ -202,10 +202,26 @@ src/gz openwrt_packages https://downloads.openwrt.org/releases/21.02.7/packages/
 FEEDEOF
                 fi
                 opkg update >/dev/null 2>&1 || true
-                for pkg in uhttpd uhttpd-mod-ubus uhttpd-mod-lua libustream-openssl20201210 cgi-io rpcd-mod-file rpcd-mod-iwinfo rpcd-mod-luci rpcd-mod-rrdns luci-theme-bootstrap luci-mod-status luci-mod-network luci-mod-system luci-mod-admin-full luci-proto-ipv6 luci-app-firewall sqlite3-cli lua luci-lib-nixio luasocket libubus-lua; do
-                    opkg install "$pkg" >/dev/null 2>&1 || opkg install --force-depends "$pkg" >/dev/null 2>&1 || true
+                mkdir -p /tmp/.odu_wd_ipks
+                for pkg in libubus20210630 uhttpd uhttpd-mod-ubus uhttpd-mod-lua cgi-io rpcd-mod-file rpcd-mod-iwinfo rpcd-mod-luci rpcd-mod-rrdns luci-theme-bootstrap luci-mod-status luci-mod-network luci-mod-system luci-mod-admin-full luci-proto-ipv6 luci-app-firewall sqlite3-cli lua luci-lib-nixio luasocket libubus-lua; do
+                    if opkg install "$pkg" >/dev/null 2>&1 || opkg install --nodeps --force-overwrite "$pkg" >/dev/null 2>&1; then
+                        continue
+                    fi
+                    # Fallback for vendor images whose /usr/lib/opkg/status lacks libc: download & extract data.tar.gz directly
+                    ipk_rel=$(awk -v p="$pkg" '$0=="Package: "p{f=1} f&&/^Filename:/{print $2; exit}' /var/opkg-lists/openwrt_base /var/opkg-lists/openwrt_luci /var/opkg-lists/openwrt_packages 2>/dev/null | head -n 1)
+                    if [ -n "$ipk_rel" ]; then
+                        for feed in base luci packages; do
+                            if wget -q -O /tmp/.odu_wd_ipks/p.ipk "https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/${feed}/${ipk_rel}" 2>/dev/null || \
+                               uclient-fetch -q -O /tmp/.odu_wd_ipks/p.ipk "https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/${feed}/${ipk_rel}" 2>/dev/null; then
+                                tar -xzOf /tmp/.odu_wd_ipks/p.ipk ./data.tar.gz 2>/dev/null | tar -xzf - -C / 2>/dev/null || true
+                                rm -f /tmp/.odu_wd_ipks/p.ipk
+                                break
+                            fi
+                        done
+                    fi
                 done
-                for d in /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
+                rm -rf /tmp/.odu_wd_ipks
+                for d in /etc/uci-defaults/00_uhttpd_ubus /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
                     [ -e "$d" ] && /bin/sh "$d" >/dev/null 2>&1 && rm -f "$d" || true
                 done
                 if [ -x /usr/sbin/uhttpd ] && command -v uci >/dev/null 2>&1; then

@@ -360,7 +360,7 @@ else
         done
     fi
     if [ "$DNS_CHANGED" = "1" ] || ! pidof dnsmasq >/dev/null 2>&1 || ps | grep -v grep | grep -q 'dnsmasq --interface=br0'; then
-        killall dnsmasq 2>/dev/null || true
+        killall -9 dnsmasq 2>/dev/null || true
         sleep 1
         dnsmasq --conf-file=/etc/dnsmasq.conf 2>/dev/null || true
     else

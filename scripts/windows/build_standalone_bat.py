@@ -413,19 +413,21 @@ function Install-LuciViaPcRelay {
     if ($haveText -notmatch 'interfaces\.js') { $skip.Remove("luci-mod-network") }
     if ($haveText -notmatch 'system\.js') { $skip.Remove("luci-mod-system") }
     if ($haveText -notmatch 'rpcd/luci') { $skip.Remove("rpcd-mod-luci") }
-    foreach ($core in @("libc", "kernel", "firewall", "libopenssl1.1", "libubox20210516", "libubus20210630", "libuci20130104", "libjson-c5", "libblobmsg-json20210516", "liblua5.1.5", "lua", "rpcd")) {
+    # Always allow libubus20210630 alongside vendor libubus.so.20210603 (uhttpd_ubus.so requires .20210630)
+    $skip.Remove("libubus20210630")
+    foreach ($core in @("libc", "kernel", "firewall", "libopenssl1.1", "libubox20210516", "libuci20130104", "libjson-c5", "libblobmsg-json20210516", "liblua5.1.5", "lua", "rpcd", "libustream-openssl20201210")) {
         if ($core -eq "libopenssl1.1" -and $haveText -match 'libssl\.so') { $skip[$core] = $true }
         elseif ($core -eq "libubox20210516" -and $haveText -match 'libubox\.so') { $skip[$core] = $true }
-        elseif ($core -eq "libubus20210630" -and $haveText -match 'libubus\.so') { $skip[$core] = $true }
         elseif ($core -eq "libuci20130104" -and $haveText -match 'libuci\.so') { $skip[$core] = $true }
         elseif ($core -eq "libjson-c5" -and $haveText -match 'libjson-c\.so') { $skip[$core] = $true }
         elseif ($core -eq "libblobmsg-json20210516" -and $haveText -match 'libblobmsg_json\.so') { $skip[$core] = $true }
+        elseif ($core -eq "libustream-openssl20201210" -and $haveText -match 'libustream-ssl\.so') { $skip[$core] = $true }
         elseif ($core -in @("libc", "kernel", "firewall", "lua", "liblua5.1.5", "rpcd")) { $skip[$core] = $true }
     }
     if ($haveText -match '/www/cgi-bin/luci') { $skip["luci-base"] = $true }
 
     $roots = @(
-        "uhttpd", "uhttpd-mod-ubus", "uhttpd-mod-lua", "libustream-openssl20201210",
+        "libubus20210630", "uhttpd", "uhttpd-mod-ubus", "uhttpd-mod-lua",
         "cgi-io", "rpcd-mod-file", "rpcd-mod-iwinfo", "rpcd-mod-luci", "rpcd-mod-rrdns",
         "luci-theme-bootstrap", "luci-mod-status", "luci-mod-network", "luci-mod-system",
         "luci-mod-admin-full", "luci-proto-ipv6", "luci-app-firewall"
@@ -459,16 +461,17 @@ function Install-LuciViaPcRelay {
     [void](Invoke-OduSsh "cat > /tmp/.odu_ipks/order.txt" -StdinBytes $orderBytes -TimeoutSec 10 -Retries 1)
 
     $instCmd = @'
-grep -q '^arch all ' /etc/opkg.conf 2>/dev/null || echo 'arch all 1' >> /etc/opkg.conf
-grep -q '^arch noarch ' /etc/opkg.conf 2>/dev/null || echo 'arch noarch 1' >> /etc/opkg.conf
-grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null || echo 'arch aarch64_generic 15' >> /etc/opkg.conf
 : > /tmp/.odu_opkg.log
 for f in $(cat /tmp/.odu_ipks/order.txt); do
     [ -f "/tmp/.odu_ipks/$f" ] || continue
-    opkg install "/tmp/.odu_ipks/$f" >>/tmp/.odu_opkg.log 2>&1 || \
-    opkg install --force-depends --force-overwrite "/tmp/.odu_ipks/$f" >>/tmp/.odu_opkg.log 2>&1 || true
+    if opkg install "/tmp/.odu_ipks/$f" >>/tmp/.odu_opkg.log 2>&1; then
+        :
+    else
+        # Fallback when vendor /usr/lib/opkg/status lacks libc: extract verified OpenWrt data.tar.gz directly
+        tar -xzOf "/tmp/.odu_ipks/$f" ./data.tar.gz 2>>/tmp/.odu_opkg.log | tar -xzf - -C / 2>>/tmp/.odu_opkg.log || true
+    fi
 done
-for d in /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
+for d in /etc/uci-defaults/00_uhttpd_ubus /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
     [ -e "$d" ] && /bin/sh "$d" >/dev/null 2>&1 && rm -f "$d" || true
 done
 rm -rf /tmp/.odu_ipks

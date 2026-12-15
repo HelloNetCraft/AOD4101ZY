@@ -1,4 +1,4 @@
-# AOD4101ZY — Airtel Zyxel NR7002 / AOD4101ZYR Customisation & OpenWrt Toolkit
+# AOD4101ZY — Simple OpenWrt, Physical SIM & SMS Toolkit for Airtel Zyxel NR7002 / AOD4101ZYR
 
 [![CI](https://github.com/HelloNetCraft/AOD4101ZY/actions/workflows/ci.yml/badge.svg)](https://github.com/HelloNetCraft/AOD4101ZY/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -6,76 +6,80 @@
 [![Hardware: NR7002 / F4101](https://img.shields.io/badge/Target-NR7002%20%2F%20AOD4101ZYR-orange.svg)](docs/01-hardware-compatibility.md)
 
 > [!CAUTION]
-> **For Educational & Research Purposes Only:** This repository and all accompanying scripts are published strictly for educational study, hardware/firmware interoperability research, and lawful administration of devices you personally own. Do **not** use this project to violate carrier terms of service or modify equipment under an active ISP service agreement.
+> **For Educational & Research Purposes Only:** Published strictly for learning, hardware research, and managing equipment you personally own. Do **not** use this on devices restricted by an active carrier contract.
 
-OpenWrt customisation, dual-stack 464XLAT routing, custom LuCI modem UI, and persistent SIM **SMS Gateway** toolkit for the **Airtel Zyxel NR7002 / AOD4101ZYR (MitraStar F4101)** 5G ODU.
+Turn your **Airtel Zyxel NR7002 / AOD4101ZYR** (MitraStar F4101) outdoor 5G router into a clean, plug-and-play OpenWrt router with:
+
+- **Physical SIM support** (auto-detects your carrier APN on boot; works even if you set it up before inserting a SIM)
+- **Full OpenWrt LuCI web interface** (`http://192.168.0.1/`) + original Airtel interface kept safely at `https://192.168.0.1:8443/`
+- **Modem Band Lock, Cell Lock & live 4G/5G signal view** inside LuCI (`Modem` menu)
+- **Dual-stack IPv4 + IPv6 (464XLAT)** so Windows, Android, Linux, and downstream Wi-Fi routers get internet automatically
+- **Local SMS Inbox & Sender** (`Modem -> SMS` inside LuCI)
+- **Automatic local backup** saved before any router change
 
 ---
 
-## Supported Hardware
+## Easiest Way to Use (Windows — 1 File, No Python Needed)
 
-| Component | Target Specification |
+1. Plug your PC's Ethernet cable into the ODU's LAN (`192.168.0.1`). Keep Wi-Fi on if your ODU has no SIM/internet yet so your PC can download the small OpenWrt LuCI packages automatically.
+2. Download **[airtel_AOD4101ZY_standalone.bat](airtel_AOD4101ZY_standalone.bat)** (you only need this single file).
+3. Double-click it, enter your router's `admin` password **once**, and press `y` to confirm.
+
+Wait about 1 minute until you see **`SUCCESS`**. Your backup is saved automatically in `.\backups\`.
+
+### After Setup
+- **OpenWrt LuCI:** `http://192.168.0.1/` (username: `admin`, password: your ODU password)
+- **Band Manager / Cell Lock / SMS:** Open the **Modem** menu in LuCI
+- **Original Airtel WebUI:** `https://192.168.0.1:8443/`
+- **No SIM inserted yet?** Everything is already configured (`USE_USIM=1`). Just plug in your physical SIM later and power on the ODU — cellular internet and IPv4/IPv6 routing start automatically.
+
+### Optional Flags (`airtel_AOD4101ZY_standalone.bat`)
+```bat
+airtel_AOD4101ZY_standalone.bat --sim 1 --yes     REM Default: permanently use Physical SIM
+airtel_AOD4101ZY_standalone.bat --sim 0 --yes     REM Switch back to embedded eSIM
+airtel_AOD4101ZY_standalone.bat --apn jionet      REM Force a specific APN
+airtel_AOD4101ZY_standalone.bat --dry-run         REM Preview checks without changing the router
+```
+
+---
+
+## Which Routers Are Supported?
+
+| Part | Required Hardware / Firmware |
 |---|---|
-| Device | Airtel Zyxel **NR7002** / **AOD4101ZYR** (MitraStar F4101) |
-| SoC / Modem | MediaTek **MT6890 / T750** (`aarch64`) + Quectel **RG500L-ARS** |
-| Switch | Airoha **AN8855** (`2.5GbE` PoE -> `eth0` -> `br0`) |
+| Router | Airtel Zyxel **NR7002** / **AOD4101ZYR** (MitraStar F4101) |
+| Chipset / Modem | MediaTek **MT6890 / T750** (`aarch64`) + Quectel **RG500L-ARS** |
+| Switch | Airoha **AN8855** (`eth0` -> `br0`, `192.168.0.1`) |
 | OS / Kernel | **OpenWrt 21.02.7** (`r16847-f8282da11e`) · Linux **`5.4.238`** |
-| LAN Gateway | `192.168.0.1/24` · Dropbear SSH TCP `22` |
 
-> **Compatibility Warning:** Do **not** run this on other ODU models (`RMDU`/`JRDU4311`, `JODU51741`, `JODU52041`, `AOD311NK`). `odu.py` stops automatically if hardware identity checks fail.
+> **Safety Check:** Do **not** run this on other ODU models (`RMDU`/`JRDU4311`, `JODU51741`, `JODU52041`, `AOD311NK`). The script checks the hardware first and stops automatically if the model does not match.
 
 ---
 
-## Quick Start
+## Alternative: Python CLI (`odu.py`) or Linux
 
-**Requirements:** Python **3.8+** (`stdlib` only — no `pip install`), OpenSSH (`ssh`), and Ethernet connected to the ODU LAN (`192.168.0.1`).
+If you cloned the full repository (`Python 3.8+` and `ssh` installed, no `pip install` needed):
 
-- **Windows (Standalone Single-File — No Python/Repo Needed):** Copy **[airtel_AOD4101ZY_standalone.bat](airtel_AOD4101ZY_standalone.bat)** anywhere and run it (defaults to permanent Physical USIM `USE_USIM=1`, embeds all 26 device/LuCI/SMS artifacts, auto-creates local backup, enables LuCI/464XLAT/SMS).
-- **Windows (Repo Launcher):** Run **[airtel_AOD4101ZY.bat](airtel_AOD4101ZY.bat)** (or menu launcher `scripts\windows\START.bat`).
-- **Linux / macOS:** Run `./scripts/linux/install.sh doctor`.
-
-### CLI Workflow (`odu.py`)
+- **Windows:** Run `airtel_AOD4101ZY.bat` (or `scripts\windows\START.bat`)
+- **Linux / macOS:** Run `./scripts/linux/install.sh doctor`
 
 ```sh
-python odu.py doctor          # Host & ODU connectivity check
-python odu.py unlock --apply  # Enable LAN SSH on stock WebUI (if port 22 is closed)
-python odu.py discover        # Verify exact NR7002 / AOD4101ZYR compatibility
-python odu.py backup          # Save SHA-256 verified backup into ./backups/
-python odu.py deploy --apply  # Deploy customisation scripts, LuCI, firewall & SMS Gateway
-python odu.py verify          # Verify live SSH, LuCI, routes, ACS safety & SMS API
-python odu.py diagnostics     # Save redacted diagnostic report to ./diagnostics/
+python odu.py doctor          # Check PC tools and ODU connection
+python odu.py unlock --apply  # Enable LAN SSH on port 22
+python odu.py discover        # Check router compatibility
+python odu.py backup          # Save a local backup in ./backups/
+python odu.py deploy --apply  # Install scripts, LuCI pages & SMS Gateway
+python odu.py verify          # Test SSH, LuCI, routes, firewall & SMS
 ```
 
 ---
 
-## Repository Structure
+## Guides & Folder Layout
 
-```text
-AOD4101ZY/
-├── airtel_AOD4101ZY_standalone.bat  # Zero-dependency single-file Windows installer (Physical SIM + LuCI + SMS)
-├── airtel_AOD4101ZY.bat             # Repo-backed Windows end-to-end installer
-├── odu.py                 # Cross-platform CLI entrypoint
-├── src/                   # Modular Python 3 stdlib toolkit
-├── scripts/
-│   ├── device/            # core/, network/, luci/, sms_gateway/
-│   ├── recovery/          # backup_odu.sh, restore_odu.sh
-│   ├── windows/           # START.bat, install.ps1, check_env.ps1
-│   └── linux/             # install.sh, check_env.sh
-├── docs/                  # 01..13 guides, changelog & third-party notices
-└── tests/                 # Unit, integration & secret-redaction tests
-```
+- **[airtel_AOD4101ZY_standalone.bat](airtel_AOD4101ZY_standalone.bat)** — Single-file Windows installer (recommended)
+- **[airtel_AOD4101ZY.bat](airtel_AOD4101ZY.bat)** & **[odu.py](odu.py)** — Full repo CLI & launcher
+- **[scripts/](scripts/)** — Router scripts (`device/core`, `device/network`, `device/luci`, `device/sms_gateway`, `recovery/`)
+- **[docs/](docs/)** — Detailed step-by-step guides (`01` Hardware to `13` FAQ)
+- **[tests/](tests/)** — Automated unit, integration, and secret checks
 
----
-
-## Documentation Index
-
-- [01 — Hardware Compatibility](docs/01-hardware-compatibility.md) · [02 — Prerequisites](docs/02-prerequisites.md) · [03 — Initial Connection](docs/03-initial-connection.md)
-- [04 — SSH Setup](docs/04-ssh-unlock.md) · [05 — Backup & Recovery](docs/05-backup-and-recovery.md) · [06 — OpenWrt Setup](docs/06-openwrt-setup.md)
-- [07 — Automatic Installation](docs/07-automatic-installation.md) · [08 — Network & Cellular](docs/08-network-and-cellular.md) · [09 — LuCI Interface](docs/09-luci-interface.md)
-- [10 — ACS Management](docs/10-acs-management.md) · [11 — SMS Gateway](docs/11-sms-gateway.md) · [12 — Troubleshooting](docs/12-troubleshooting.md) · [13 — FAQ](docs/13-faq.md)
-
----
-
-## Credits & License
-
-Published strictly for educational and research purposes under the [MIT License](LICENSE). See [NOTICE](NOTICE), [Acknowledgements](docs/ACKNOWLEDGEMENTS.md), [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md), and [Changelog](docs/CHANGELOG.md).
+Published under the [MIT License](LICENSE). See [NOTICE](NOTICE), [Acknowledgements](docs/ACKNOWLEDGEMENTS.md), and [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md).

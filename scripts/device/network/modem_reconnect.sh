@@ -117,7 +117,7 @@ if [ -f /etc/dnsmasq.conf ]; then
         grep -q "^server=${srv}$" /etc/dnsmasq.conf 2>/dev/null || { echo "server=${srv}" >> /etc/dnsmasq.conf; NEED_DNS=1; }
     done
     if [ "$NEED_DNS" = "1" ] || ! pidof dnsmasq >/dev/null 2>&1; then
-        killall dnsmasq 2>/dev/null || true
+        killall -9 dnsmasq 2>/dev/null || true
         sleep 1
         dnsmasq --conf-file=/etc/dnsmasq.conf >/dev/null 2>&1 || true
     fi
