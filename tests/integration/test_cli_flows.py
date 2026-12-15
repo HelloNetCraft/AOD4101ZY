@@ -152,6 +152,21 @@ class TestCliIntegration(unittest.TestCase):
         self.assertIn("odu.py", txt)
         self.assertIn(" auto", txt)
 
+    def test_standalone_bat_matches_generator_and_crlf(self) -> None:
+        import importlib.util
+
+        gen_path = ROOT / "scripts" / "windows" / "build_standalone_bat.py"
+        spec = importlib.util.spec_from_file_location("build_standalone_bat", gen_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        solo = ROOT / "airtel_AOD4101ZY_standalone.bat"
+        self.assertTrue(solo.is_file())
+        raw = solo.read_bytes()
+        self.assertIn(b"\r\n", raw, "Standalone .bat must use CRLF line endings")
+        self.assertEqual(raw.decode("utf-8"), mod.render_standalone_bat())
+
     def test_transport_askpass_special_chars_and_cleanup(self) -> None:
         secret = "P@ss%&!^$123"
         tr = OduTransport(ip="192.168.0.1", password=secret)

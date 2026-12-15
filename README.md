@@ -30,7 +30,8 @@ OpenWrt customisation, dual-stack 464XLAT routing, custom LuCI modem UI, and per
 
 **Requirements:** Python **3.8+** (`stdlib` only — no `pip install`), OpenSSH (`ssh`), and Ethernet connected to the ODU LAN (`192.168.0.1`).
 
-- **Windows (Automatic One-Click):** Run **[airtel_AOD4101ZY.bat](airtel_AOD4101ZY.bat)** (or menu launcher `scripts\windows\START.bat`).
+- **Windows (Standalone Single-File — No Python/Repo Needed):** Copy **[airtel_AOD4101ZY_standalone.bat](airtel_AOD4101ZY_standalone.bat)** anywhere and run it (defaults to permanent Physical USIM `USE_USIM=1`, embeds all 26 device/LuCI/SMS artifacts, auto-creates local backup, enables LuCI/464XLAT/SMS).
+- **Windows (Repo Launcher):** Run **[airtel_AOD4101ZY.bat](airtel_AOD4101ZY.bat)** (or menu launcher `scripts\windows\START.bat`).
 - **Linux / macOS:** Run `./scripts/linux/install.sh doctor`.
 
 ### CLI Workflow (`odu.py`)
@@ -51,7 +52,8 @@ python odu.py diagnostics     # Save redacted diagnostic report to ./diagnostics
 
 ```text
 AOD4101ZY/
-├── airtel_AOD4101ZY.bat   # Automatic Windows end-to-end installer
+├── airtel_AOD4101ZY_standalone.bat  # Zero-dependency single-file Windows installer (Physical SIM + LuCI + SMS)
+├── airtel_AOD4101ZY.bat             # Repo-backed Windows end-to-end installer
 ├── odu.py                 # Cross-platform CLI entrypoint
 ├── src/                   # Modular Python 3 stdlib toolkit
 ├── scripts/
