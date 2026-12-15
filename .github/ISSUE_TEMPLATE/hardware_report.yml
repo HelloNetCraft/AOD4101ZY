@@ -1,0 +1,17 @@
+name: Unsupported Hardware / Firmware Report
+description: Submit hardware/firmware details when `odu.py discover` classifies a different variant.
+labels: ["hardware-compatibility"]
+body:
+  - type: textarea
+    id: discover_json
+    attributes:
+      label: Redacted `odu.py discover` Output
+      description: Paste the JSON output from `python odu.py discover` (no serial numbers or subscriber identifiers).
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Carrier, Board Markings & Observations
+    validations:
+      required: false

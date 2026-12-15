@@ -1,0 +1,28 @@
+AOD4101ZY OpenWrt & Unlock Toolkit
+====================================
+
+This repository contains newly authored tooling (`odu.py`, `src/`, installers,
+`sms_gateway/`, LuCI views, and documentation) licensed under the MIT License
+(see `LICENSE`), alongside adaptations of OpenWrt scripts and third-party notices
+documented in `THIRD_PARTY_NOTICES.md` and `ACKNOWLEDGEMENTS.md`.
+
+Upstream Research Acknowledgements:
+1. dc-voltage/airtel-zyxel-4101-unlock (https://github.com/dc-voltage/airtel-zyxel-4101-unlock)
+   - Referenced for Airtel Zyxel NR7002 / MitraStar F4101 reverse-engineering findings,
+     AN8855 ACL bypass discovery, MediaTek `AT+EPBSEH` band bitmasks, and `nat46`
+     `table prelocal` routing concepts.
+   - Note: The upstream repository had no standalone `LICENSE` file in its commit
+     history (`f5ed35c`), only a README badge. Consequently, proprietary binaries,
+     proprietary web assets, and unverified upstream files are NOT redistributed here;
+     clean-room / OpenWrt 21.02.7-adapted implementations are provided with clear
+     attribution.
+
+2. gpkumaran/aod311nk-ipa-offload (https://github.com/gpkumaran/aod311nk-ipa-offload)
+   - Referenced strictly as background cellular IPA-offload research context on
+     MediaTek CPE platforms. AOD311NK code/binaries are NOT mixed into AOD4101ZY.
+
+No Vendor Proprietary Firmware Included:
+- Proprietary vendor, Quectel, or MediaTek binaries (`atcid`, `mipc_wan_cli`,
+  `adbd_usb`, shared libraries, or firmware images) are intentionally excluded.
+- This toolkit operates only on legally owned devices and preserves essential vendor
+  services (`cm`, `ztr69`, `hachi`) to avoid triggering hardware watchdog reboots.

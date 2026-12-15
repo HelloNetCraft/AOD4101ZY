@@ -1,0 +1,25 @@
+#!/bin/sh /etc/rc.common
+# ==============================================================================
+# OpenWrt procd Service: Universal 5G CPE Unlock & Watchdog
+# Path: /etc/init.d/universal-cpe
+# Uses USE_PROCD=1 so procd supervises odu_watchdog.sh --boot cleanly without
+# blocking S99zz_rc4mstcinit or killing backgrounded children.
+# ==============================================================================
+
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance
+    procd_set_param command /usr/bin/odu_watchdog.sh --boot
+    procd_set_param respawn 3600 10 5
+    procd_close_instance
+}
+
+stop_service() {
+    if [ -f /var/run/odu_watchdog.pid ]; then
+        kill "$(cat /var/run/odu_watchdog.pid 2>/dev/null)" 2>/dev/null || true
+        rm -f /var/run/odu_watchdog.pid
+    fi
+}

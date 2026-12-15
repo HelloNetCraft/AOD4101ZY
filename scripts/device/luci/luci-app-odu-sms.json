@@ -1,0 +1,19 @@
+{
+	"luci-app-odu-sms": {
+		"description": "Grant permissions for ODU SMS Gateway LuCI view and HTTP API",
+		"read": {
+			"file": {
+				"/tmp/odu_sms_status.json": [ "read" ],
+				"/etc/odu_sms/api_token": [ "read" ]
+			},
+			"ubus": {
+				"session": [ "access" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/etc/odu_sms/api_token": [ "write" ]
+			}
+		}
+	}
+}

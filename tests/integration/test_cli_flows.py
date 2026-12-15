@@ -1,0 +1,225 @@
+"""Integration tests (mock transport + JSON asset checks) for odu.py CLI flows."""
+
+import http.server
+import io
+import json
+import pathlib
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+import odu_manager.cli as cli  # noqa: E402
+from backup.manager import create_backup, rollback_backup  # noqa: E402
+from device.ssh_unlock import enable_lan_ssh  # noqa: E402
+from odu_manager.transport import OduTransport, SSHResult  # noqa: E402
+
+
+class FakeTransport:
+    def __init__(self, probe_stdout: str, overlay_free_kb: str = "12000") -> None:
+        self.ip = "192.168.0.1"
+        self.user = "admin"
+        self.port = 22
+        self.probe_stdout = probe_stdout
+        self.overlay_free_kb = overlay_free_kb
+        self.uploaded_paths = []
+        self.commands = []
+
+    def tcp_probe(self, port: int, timeout: float = 1.5) -> bool:
+        return port in (22, 80, 443)
+
+    def http_probe(self, path: str, https: bool = False, timeout: float = 4.0):
+        if path == "/cgi-bin/luci/":
+            return 403, "<!DOCTYPE html><title>OpenWrt - LuCI</title>"
+        if path == "/api/sms/status":
+            return 401, '{"error":"Authentication required"}'
+        return 404, ""
+
+    def host_key_fingerprint(self):
+        return "2048 SHA256:TEST_FINGERPRINT 192.168.0.1 (RSA)"
+
+    def upload_file(self, local_path: pathlib.Path, remote_path: str, mode: str = "0644", normalize_lf: bool = True) -> str:
+        self.uploaded_paths.append(remote_path)
+        return "deadbeef"
+
+    def run(self, remote_cmd: str, stdin_bytes=None, timeout: int = 30, retries: int = 1, batch_mode: bool = False) -> SSHResult:
+        self.commands.append(remote_cmd)
+        if "OPENWRT_RELEASE" in remote_cmd:
+            return SSHResult(0, self.probe_stdout, "")
+        if "df -Pk /overlay" in remote_cmd:
+            return SSHResult(0, self.overlay_free_kb, "")
+        if "/tmp/backup_odu.sh" in remote_cmd:
+            return SSHResult(0, "BACKUP_ARCHIVE=/tmp/odu_backup_mock.tar.gz\n", "")
+        if "FW_OUT_7547" in remote_cmd:
+            return SSHResult(0, "EXEC_cm=1\nEXEC_ztr69=1\nEXEC_hachi=1\nFW_OUT_7547=1\nFW_WAN_7547=1\nSINKHOLE_DNS=6\n", "")
+        if "ACTIVE_CCMNI" in remote_cmd:
+            return SSHResult(0, "ACTIVE_CCMNI=ccmni2\nHAS_CLAT=1\nV4_DEF=default dev 464-clatd\nV6_DEF=default dev ccmni2\nPING_V4=1\nPING_V6=1\nDNS_OK=1\n", "")
+        if "SMSD=" in remote_cmd:
+            return SSHResult(0, 'SMSD=1\nAT_SOCK=1\nDB_EXISTS=1\n{"connected":true,"ready":true,"ims_registered":true,"counts":{"total":2}}\n', "")
+        if "AST_BIN=" in remote_cmd:
+            return SSHResult(0, "AST_BIN=0\nAST_SOCK=0\nSIP_5060=0\n", "")
+        if "INTERFACES & ROUTES" in remote_cmd:
+            return SSHResult(0, "IMEI=123456789012345\ninet6 2409:40e2:111:222::1/64\n", "")
+        return SSHResult(0, "OK\n", "")
+
+    def run_bytes(self, remote_cmd: str, timeout: int = 60):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            data = b"config uhttpd 'main'\n"
+            ti = tarfile.TarInfo(name="odu_backup_mock/files/etc/config/uhttpd")
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        return 0, buf.getvalue(), ""
+
+
+EXACT_PROBE = (
+    "ARCH=aarch64\nKERNEL=5.4.238\nMODEL=AOD4101ZYR\n"
+    "OPENWRT_RELEASE=21.02.7\nOPENWRT_REVISION=r16847-f8282da11e\n"
+    "HAS_CCCI=1\nHAS_MIPC=1\n"
+)
+
+
+class TestCliIntegration(unittest.TestCase):
+    def test_discover_and_verify_mock_exact(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+        with patch.object(cli, "_transport_from_args", return_value=ft):
+            self.assertEqual(cli.main(["discover"]), 0)
+            self.assertEqual(cli.main(["verify"]), 0)
+
+    def test_deploy_refuses_mismatched_hardware(self) -> None:
+        ft = FakeTransport("ARCH=aarch64\nMODEL=JRDU4311\nHAS_CCCI=1\nHAS_MIPC=1\n")
+        with patch.object(cli, "_transport_from_args", return_value=ft):
+            self.assertEqual(cli.main(["deploy"]), 3)
+
+    def test_deploy_dry_run_default_makes_no_writes(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+        with patch.object(cli, "_transport_from_args", return_value=ft):
+            rc = cli.main(["deploy"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(ft.uploaded_paths, [])
+
+    def test_deploy_apply_performs_backup_and_upload(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+        with tempfile.TemporaryDirectory() as td:
+            # Verify full apply pipeline up to tar upload using isolated temporary backup directory
+            with patch.object(cli, "_transport_from_args", return_value=ft), patch(
+                "odu_manager.cli.create_backup",
+                return_value={"archive_path": str(pathlib.Path(td) / "b.tar.gz"), "member_count": 1},
+            ):
+                rc = cli.main(["deploy", "--apply"])
+                self.assertEqual(rc, 0)
+                self.assertIn("/tmp/mstc_switch_inspect.sh", ft.uploaded_paths)
+                self.assertTrue(any("tar -xf - -C /" in cmd for cmd in ft.commands))
+
+    def test_json_configs_valid(self) -> None:
+        for p in (ROOT / "scripts" / "device" / "luci").glob("*.json"):
+            data = json.loads(p.read_text(encoding="utf-8"))
+            self.assertIsInstance(data, dict)
+
+    def test_diagnostics_redacts_before_save(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+        with tempfile.TemporaryDirectory() as td:
+            fake_root = pathlib.Path(td)
+            with patch.object(cli, "_transport_from_args", return_value=ft), patch.object(cli, "REPO_ROOT", fake_root):
+                rc = cli.main(["diagnostics"])
+                self.assertEqual(rc, 0)
+                diag_files = list((fake_root / "diagnostics").glob("odu_diag_*.txt"))
+                self.assertEqual(len(diag_files), 1)
+                txt = diag_files[0].read_text(encoding="utf-8")
+                self.assertNotIn("123456789012345", txt)
+                self.assertNotIn("2409:40e2:111:222::1", txt)
+
+    def test_backup_and_rollback_cycle(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+        with tempfile.TemporaryDirectory() as td:
+            bdir = pathlib.Path(td) / "backups"
+            res = create_backup(ft, ROOT, backups_dir=bdir)
+            self.assertEqual(res["status"], "VERIFIED")
+            arc = pathlib.Path(str(res["archive_path"]))
+            self.assertTrue(arc.is_file())
+            self.assertTrue(pathlib.Path(str(res["manifest_path"])).is_file())
+
+            rb_dry = rollback_backup(ft, ROOT, arc, dry_run=True)
+            self.assertTrue(rb_dry["dry_run"])
+
+            rb_live = rollback_backup(ft, ROOT, arc, remove_sms=True, dry_run=False)
+            self.assertEqual(rb_live["status"], "ROLLED_BACK")
+            self.assertIn("/tmp/restore_odu.sh", ft.uploaded_paths)
+
+    def test_missing_ssh_dependency_doctor(self) -> None:
+        ft = FakeTransport(EXACT_PROBE)
+        with patch.object(cli, "_transport_from_args", return_value=ft), patch(
+            "odu_manager.cli.shutil.which", return_value=None
+        ):
+            self.assertEqual(cli.main(["doctor"]), 1)
+
+    def test_transport_timeout_raises_timeout_error(self) -> None:
+        tr = OduTransport(ip="192.0.2.1", connect_timeout=1)
+        with patch(
+            "odu_manager.transport.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd="ssh", timeout=1),
+        ):
+            with self.assertRaises(TimeoutError):
+                tr.run("echo hi", timeout=1, retries=0)
+
+    def test_mock_stock_webui_ssh_unlock_flow(self) -> None:
+        login_html = (ROOT / "tests" / "fixtures" / "login_sample.html").read_text(encoding="utf-8")
+        ssh_html = (ROOT / "tests" / "fixtures" / "remmagssh_sample.html").read_text(encoding="utf-8")
+        seen_posts = []
+
+        class MockHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/cgi-bin/login.cgi"):
+                    self.send_response(200)
+                    self.send_header("Set-Cookie", "csrftoken=mock_csrf")
+                    self.end_headers()
+                    self.wfile.write(login_html.encode("utf-8"))
+                elif self.path.startswith("/cgi-bin/RemMagSSH.cgi"):
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(ssh_html.encode("utf-8"))
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length).decode("utf-8")
+                seen_posts.append((self.path, body))
+                if self.path.startswith("/cgi-bin/login.cgi"):
+                    self.send_response(200)
+                    self.send_header("Set-Cookie", "COOKIE_SESSION_KEY=mock_sess_123")
+                    self.end_headers()
+                    self.wfile.write(b"OK")
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"Saved")
+
+            def log_message(self, format, *args):
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            with patch("device.ssh_unlock.check_port", return_value=(True, "SSH-2.0-dropbear")):
+                res = enable_lan_ssh(ip=f"127.0.0.1:{port}", password="test_only_password", dry_run=False)
+            self.assertEqual(res["http_status"], 200)
+            self.assertTrue(res["ssh_open"])
+            self.assertTrue(any("SSHAccessInterface=LAN" in body for _, body in seen_posts))
+            self.assertTrue(any("RemMagSSH_H=1" in body for _, body in seen_posts))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

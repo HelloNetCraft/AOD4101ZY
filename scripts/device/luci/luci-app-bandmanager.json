@@ -1,0 +1,26 @@
+{
+	"luci-app-bandmanager": {
+		"description": "Grant permissions for MediaTek T750/RG500L-ARS Band Manager, Cell Lock, CPU, and Thermal Status",
+		"read": {
+			"file": {
+				"/proc/stat": [ "read" ],
+				"/tmp/cellular_status.json": [ "read" ],
+				"/usr/bin/mipc_wan_cli": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "read", "exec" ],
+				"network.interface": [ "dump" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/bin/mipc_wan_cli": [ "exec" ],
+				"/usr/bin/modem_reconnect.sh": [ "exec" ],
+				"/usr/bin/set_led.sh": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		}
+	}
+}

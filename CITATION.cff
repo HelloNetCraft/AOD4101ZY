@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "AOD4101ZY: OpenWrt Unlock, Dual-Stack Networking, SMS Gateway & LAN VoIP Toolkit"
+message: "If you use this hardware documentation or automation toolkit, please cite it using this metadata."
+type: software
+authors:
+  - name: "AOD4101ZY Contributors"
+repository-code: "https://github.com/HelloNetCraft/AOD4101ZY"
+license: MIT
+version: "1.0.0"
+date-released: "2026-12-15"
+keywords:
+  - OpenWrt
+  - Zyxel NR7002
+  - AOD4101ZYR
+  - MitraStar F4101
+  - MediaTek MT6890
+  - Quectel RG500L-ARS
+  - 464XLAT
+  - SMS Gateway

@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check Python syntax
+        run: |
+          python -m compileall -q odu.py src tests
+
+      - name: Check POSIX shell syntax
+        run: |
+          for f in install.sh scripts/linux/*.sh scripts/recovery/*.sh scripts/device/*.sh scripts/device/universal-cpe; do
+            echo "Checking $f"
+            sh -n "$f"
+          done
+
+      - name: Validate JSON assets
+        run: |
+          python -c "
+          import json, pathlib
+          for p in pathlib.Path('scripts/device/luci').glob('*.json'):
+              json.loads(p.read_text(encoding='utf-8'))
+              print('JSON OK:', p)
+          "
+
+      - name: Run unit, integration & secret-scan tests
+        run: |
+          python -m unittest discover -s tests -v

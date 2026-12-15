@@ -1,0 +1,48 @@
+# Local backups, logs, diagnostic dumps & credentials (NEVER COMMIT)
+backups/
+logs/
+diagnostics/
+*.tar.gz
+*.tar
+*.log
+*.pcap
+known_hosts
+api_token
+voip_accounts.json
+*.db
+*.sqlite
+*.sqlite3
+
+# Private keys & certificates
+*.key
+*.pem
+*.crt
+*.p12
+*.jks
+*.keystore
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Android / Gradle build outputs & local environment
+android/**/.gradle/
+android/**/build/
+android/**/local.properties
+*.apk
+*.aab
+.idea/
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/

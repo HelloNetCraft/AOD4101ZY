@@ -1,0 +1,488 @@
+#!/usr/bin/lua
+-- Persistent ODU SMS Gateway Daemon (/usr/bin/odu-smsd)
+-- Acquires global /var/run/modem_at.lock per AT session and closes /dev/adb_atci_socket
+-- immediately after each poll/send so mipc_wan_cli / LuCI never block or collide.
+
+package.path = "/usr/lib/lua/?.lua;/usr/lib/lua/?/init.lua;" .. package.path
+
+local nixio = require("nixio")
+local socket = require("socket")
+local su = require("socket.unix")
+local luci_json = require("luci.jsonc")
+local pdu = require("odu_sms.pdu")
+local db = require("odu_sms.db")
+
+local AT_SOCK_PATH = "/dev/adb_atci_socket"
+local AT_LOCK_PATH = "/var/run/modem_at.lock"
+local TRIG_SOCK_PATH = "/var/run/odu_smsd.sock"
+local PID_PATH = "/var/run/odu_smsd.pid"
+local STATUS_PATH = "/tmp/odu_sms_status.json"
+
+nixio.signal(13, "ign")
+
+local state = {
+  connected = false,
+  ready = false,
+  smsc = "",
+  storage_used = 0,
+  storage_total = 60,
+  last_poll = 0,
+  last_error = ""
+}
+
+local function log_msg(level, msg)
+  -- Never log private message content, IMSI, ICCID, or PIN
+  os.execute(string.format("logger -t odu-smsd -p user.%s %q >/dev/null 2>&1", level, tostring(msg)))
+end
+
+local function write_pid()
+  local f = io.open(PID_PATH, "r")
+  if f then
+    local old = tonumber((f:read("*a") or ""):match("%d+"))
+    f:close()
+    local okk, alive = pcall(nixio.kill, old, 0)
+    if old and old ~= nixio.getpid() and okk and alive then
+      log_msg("warn", "Another odu-smsd instance running; exiting")
+      os.exit(0)
+    end
+  end
+  local wf = assert(io.open(PID_PATH, "w"))
+  wf:write(tostring(nixio.getpid()) .. "\n")
+  wf:close()
+end
+
+local function write_status()
+  state.counts = db.counts()
+  state.updated_at = os.time()
+  local f = io.open(STATUS_PATH .. ".tmp", "w")
+  if f then
+    f:write(luci_json.stringify(state) .. "\n")
+    f:close()
+    os.rename(STATUS_PATH .. ".tmp", STATUS_PATH)
+  end
+end
+
+local function with_at_session(fn)
+  local lfd = nixio.open(AT_LOCK_PATH, nixio.open_flags("creat", "rdwr"), "600")
+  if lfd then lfd:lock("lock") end
+
+  local u = su()
+  local ok_conn, cerr = u:connect(AT_SOCK_PATH)
+  if not ok_conn then
+    pcall(function() u:close() end)
+    if lfd then lfd:lock("ulock"); lfd:close() end
+    state.connected = false
+    state.ready = false
+    state.last_error = "atcid socket: " .. tostring(cerr)
+    return false
+  end
+
+  local function at_exec(cmd, timeout_s)
+    u:settimeout(timeout_s or 4)
+    local sok, serr = u:send(cmd .. "\r")
+    if not sok then return nil, serr end
+    local buf = ""
+    local t0 = os.time()
+    while os.time() - t0 < (timeout_s or 4) do
+      local ch, rerr, part = u:receive(1)
+      if ch then buf = buf .. ch
+      elseif part and #part > 0 then buf = buf .. part
+      elseif rerr == "closed" then return buf, "closed"
+      elseif rerr == "timeout" then break end
+      if buf:find("\r\nOK\r\n", 1, true) or buf:find("\r\nERROR\r\n", 1, true)
+         or buf:find("+CME ERROR:", 1, true) or buf:find("+CMS ERROR:", 1, true)
+         or buf:find("\r\n> ", 1, true) then
+        break
+      end
+    end
+    return buf, nil
+  end
+
+  local function at_send_pdu(tpdu_len, hex_pdu)
+    u:settimeout(4)
+    local sok, serr = u:send(string.format("AT+CMGS=%d\r", tpdu_len))
+    if not sok then return false, nil, serr end
+    local pbuf = ""
+    local t0 = os.time()
+    local got_prompt = false
+    while os.time() - t0 < 5 do
+      local ch, rerr, part = u:receive(1)
+      if ch then pbuf = pbuf .. ch
+      elseif part and #part > 0 then pbuf = pbuf .. part
+      elseif rerr == "closed" then return false, nil, "closed"
+      elseif rerr == "timeout" then break end
+      if pbuf:find(">", 1, true) then got_prompt = true; break end
+      if pbuf:find("ERROR", 1, true) then return false, nil, pbuf:gsub("[\r\n]+", " ") end
+    end
+    if not got_prompt then
+      pcall(function() u:send("\27\r") end)
+      return false, nil, "No CMGS prompt"
+    end
+
+    u:settimeout(12)
+    local sok2, serr2 = u:send(hex_pdu .. "\26\r")
+    if not sok2 then return false, nil, serr2 end
+    local rbuf = ""
+    local t1 = os.time()
+    while os.time() - t1 < 15 do
+      local ch, rerr, part = u:receive(1)
+      if ch then rbuf = rbuf .. ch
+      elseif part and #part > 0 then rbuf = rbuf .. part
+      elseif rerr == "closed" then return false, nil, "closed"
+      elseif rerr == "timeout" then break end
+      if rbuf:find("\r\nOK\r\n", 1, true) or rbuf:find("\r\nERROR\r\n", 1, true) or rbuf:match("ERROR:[^\r\n]+\r\n") then break end
+    end
+    if rbuf:find("OK", 1, true) then
+      local mr = rbuf:match("%+CMGS:%s*(%d+)")
+      return true, tonumber(mr) or 0, nil
+    end
+    return false, nil, (rbuf:match("%+CMS ERROR:[^\r\n]+") or rbuf:match("%+CME ERROR:[^\r\n]+") or "AT+CMGS failed")
+  end
+
+  -- Clear any residual buffer cleanly
+  u:settimeout(0.05)
+  pcall(function() u:receive(256) end)
+
+  local ok_run, err_run = pcall(fn, at_exec, at_send_pdu)
+  pcall(function() u:close() end)
+  if lfd then lfd:lock("ulock"); lfd:close() end
+  if not ok_run then
+    state.last_error = tostring(err_run)
+    return false
+  end
+  return true
+end
+
+local inited_once = false
+local last_ims_check_ts = 0
+local last_ims_kick_ts = 0
+local last_cfg_sync_ts = 0
+
+local function decode_json_unicode(s)
+  if not s then return "" end
+  local out = {}
+  local i, n = 1, #s
+  local function utf8_cp(cp)
+    if cp <= 0x7F then return string.char(cp)
+    elseif cp <= 0x7FF then return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+    elseif cp <= 0xFFFF then return string.char(0xE0 + math.floor(cp / 4096), 0x80 + (math.floor(cp / 64) % 64), 0x80 + (cp % 64))
+    else return string.char(0xF0 + math.floor(cp / 262144), 0x80 + (math.floor(cp / 4096) % 64), 0x80 + (math.floor(cp / 64) % 64), 0x80 + (cp % 64)) end
+  end
+  while i <= n do
+    if s:sub(i, i + 1) == "\\u" and s:sub(i + 2, i + 5):match("^%x%x%x%x$") then
+      local w1 = tonumber(s:sub(i + 2, i + 5), 16)
+      i = i + 6
+      if w1 >= 0xD800 and w1 <= 0xDBFF and s:sub(i, i + 1) == "\\u" and s:sub(i + 2, i + 5):match("^%x%x%x%x$") then
+        local w2 = tonumber(s:sub(i + 2, i + 5), 16)
+        if w2 >= 0xDC00 and w2 <= 0xDFFF then
+          local cp = 0x10000 + (w1 - 0xD800) * 1024 + (w2 - 0xDC00)
+          out[#out + 1] = utf8_cp(cp)
+          i = i + 6
+        else
+          out[#out + 1] = utf8_cp(w1)
+        end
+      else
+        out[#out + 1] = utf8_cp(w1)
+      end
+    elseif s:sub(i, i + 1) == "\\/" then
+      out[#out + 1] = "/"; i = i + 2
+    elseif s:sub(i, i + 1) == "\\n" then
+      out[#out + 1] = "\n"; i = i + 2
+    elseif s:sub(i, i + 1) == "\\r" then
+      out[#out + 1] = "\r"; i = i + 2
+    elseif s:sub(i, i + 1) == '\\"' then
+      out[#out + 1] = '"'; i = i + 2
+    elseif s:sub(i, i + 1) == "\\\\" then
+      out[#out + 1] = "\\"; i = i + 2
+    else
+      out[#out + 1] = s:sub(i, i); i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+local function import_xdata_inbox()
+  local p = io.popen("ls -1 /xdata/SMS/Inbox/sms_*.txt 2>/dev/null", "r")
+  if not p then return end
+  for fpath in p:lines() do
+    local fname = fpath:match("([^/]+)$") or ""
+    -- Skip historical pre-gateway vendor test artifacts from 2026-12-14
+    if fname ~= "" and not fname:match("^sms_2026_12_14_") then
+      local f = io.open(fpath, "r")
+      if f then
+        local raw = f:read("*a") or ""
+        f:close()
+        local from = decode_json_unicode(raw:match('"From"%s*:%s*"([^"]*)"'))
+        local ts_str = decode_json_unicode(raw:match('"TimeStamp"%s*:%s*"([^"]*)"'))
+        local state_str = raw:match('"State"%s*:%s*"([^"]*)"') or ""
+        local chunks = {}
+        for idx_s, body_s in raw:gmatch('"PduContent(%d+)"%s*:%s*"([^"]*)"') do
+          chunks[tonumber(idx_s) or 0] = decode_json_unicode(body_s)
+        end
+        local keys = {}
+        for k in pairs(chunks) do keys[#keys + 1] = k end
+        table.sort(keys)
+        local full = {}
+        for _, k in ipairs(keys) do full[#full + 1] = chunks[k] end
+        local text = table.concat(full)
+        if from ~= "" and text ~= "" and not state_str:match("SENT") and not state_str:match("DRAFT") then
+          local uuid = "xdata:" .. fname
+          if db.insert_incoming(uuid, from, text, "gsm7", os.time(), ts_str, math.max(1, #keys)) then
+            log_msg("notice", string.format("Imported incoming SMS from /xdata/SMS/Inbox (%d bytes)", #text))
+          end
+        end
+      end
+    end
+  end
+  p:close()
+end
+
+local function process_pdu_hex(hex, store_mem)
+  local decoded, dec_err = pdu.decode(hex)
+  if not decoded then
+    log_msg("err", string.format("PDU decode failed (%s, len=%d): %s", tostring(store_mem), #hex, tostring(dec_err)))
+    return false
+  end
+  if decoded.kind == "status_report" then
+    db.mark_delivered_by_mr(decoded.mr, decoded.recipient, decoded.delivered)
+    log_msg("notice", string.format("Delivery report mr=%d delivered=%s", decoded.mr, tostring(decoded.delivered)))
+    return true
+  elseif decoded.kind == "deliver" then
+    if decoded.concat then
+      local ok_m, done = pcall(
+        db.add_multipart_segment,
+        decoded.sender, decoded.concat.ref, decoded.concat.seq, decoded.concat.total,
+        decoded.text, decoded.encoding, decoded.timestamp, decoded.scts
+      )
+      if not ok_m then
+        log_msg("err", "DB multipart insert failed: " .. tostring(done))
+        return false
+      end
+      log_msg("notice", string.format("Received multipart SMS %d/%d (complete=%s)", decoded.concat.seq, decoded.concat.total, tostring(done)))
+      return true
+    else
+      local uuid = string.format("in:%s:%d:%d:%s", decoded.sender, decoded.timestamp, #hex, hex:sub(-24))
+      local ok_i, inserted = pcall(
+        db.insert_incoming,
+        uuid, decoded.sender, decoded.text, decoded.encoding, decoded.timestamp, decoded.scts, 1
+      )
+      if not ok_i then
+        log_msg("err", "DB incoming insert failed: " .. tostring(inserted))
+        return false
+      end
+      if inserted then
+        log_msg("notice", string.format("Stored incoming SMS (%s, %d bytes, mem=%s)", decoded.encoding, #decoded.text, tostring(store_mem)))
+      end
+      return true
+    end
+  else
+    log_msg("notice", string.format("Skipping non-deliver PDU (mti=%s, mem=%s)", tostring(decoded.mti), tostring(store_mem)))
+    return false
+  end
+end
+
+local function scan_at_list(raw, store_mem, at_exec, del_after)
+  if not raw or (not raw:find("+CMGL:", 1, true) and not raw:find("+CMT:", 1, true)) then
+    return 0
+  end
+  local lines = {}
+  for ln in raw:gmatch("[^\r\n]+") do
+    local t = ln:gsub("^%s+", ""):gsub("%s+$", "")
+    if t ~= "" then lines[#lines + 1] = t end
+  end
+  local processed = {}
+  local i = 1
+  while i <= #lines do
+    local idx, stat = lines[i]:match("^%+CMGL:%s*(%d+)%s*,%s*(%d+)")
+    local cmt_match = lines[i]:match("^%+CMT:")
+    local next_hex = (lines[i + 1] or ""):gsub("%s+", "")
+    if idx and next_hex:match("^[0-9A-Fa-f]+$") and #next_hex >= 10 then
+      local slot = tonumber(idx)
+      local st_num = tonumber(stat) or 0
+      -- Only process incoming messages (0=REC UNREAD, 1=REC READ) or status reports; never delete drafts unless decoded
+      if st_num == 0 or st_num == 1 then
+        if process_pdu_hex(next_hex, store_mem) then
+          processed[#processed + 1] = slot
+        end
+      end
+      i = i + 2
+    elseif cmt_match and next_hex:match("^[0-9A-Fa-f]+$") and #next_hex >= 10 then
+      process_pdu_hex(next_hex, "CMT")
+      i = i + 2
+    else
+      i = i + 1
+    end
+  end
+  if del_after then
+    for _, slot in ipairs(processed) do
+      at_exec("AT+CMGD=" .. tostring(slot), 3)
+    end
+  end
+  return #processed
+end
+
+local function run_cycle(do_poll)
+  with_at_session(function(at_exec, at_send_pdu)
+    local r0 = at_exec("AT", 3)
+    if not r0 or not r0:find("OK", 1, true) then
+      state.connected = false
+      state.ready = false
+      state.last_error = "AT no OK"
+      return
+    end
+    state.connected = true
+    state.ready = true
+    state.last_error = ""
+
+    local now_at = os.time()
+    if (not inited_once) or (not state.ims_registered) or (now_at - last_ims_check_ts >= 30) then
+      last_ims_check_ts = now_at
+      local cireg = at_exec("AT+CIREG?", 3) or ""
+      local reg_ok = (cireg:find("+CIREG:%s*2,1", 1) ~= nil)
+      state.ims_registered = reg_ok
+      if not reg_ok and (now_at - last_ims_kick_ts >= 30) then
+        local c5 = at_exec("AT+C5GREG?", 3) or ""
+        local c4 = at_exec("AT+CEREG?", 3) or ""
+        if c5:find(",[15]") or c4:find(",[15]") then
+          state.need_ims_enable = true
+        end
+      end
+    end
+
+    if (not inited_once) or (now_at - last_cfg_sync_ts >= 30) then
+      last_cfg_sync_ts = now_at
+      at_exec("AT+CMGF=0", 3)
+      at_exec("AT+CSDH=0", 3)
+      at_exec("AT+CSMS=0", 3)
+      at_exec("AT+CGSMS=2", 3)
+      at_exec("AT+CSMP=49,71,0,0", 3)
+      at_exec("AT+CNMI=2,1,0,1,0", 3)
+    end
+
+    if not inited_once then
+      local csca = at_exec("AT+CSCA?", 3) or ""
+      local smsc, ton = csca:match('%+CSCA:%s*"([^"]*)"%s*,%s*(%d+)')
+      if smsc then
+        state.smsc = ((ton == "145" and smsc:sub(1, 1) ~= "+") and "+" or "") .. smsc
+      end
+      inited_once = true
+      log_msg("notice", "Modem SMS gateway initialized (PDU mode)")
+    end
+
+    if do_poll then
+      at_exec("AT+CMGF=0", 3)
+      local total_used, total_cap = 0, 60
+      for _, mem in ipairs({ "SM", "ME" }) do
+        local cpms_m = at_exec(string.format('AT+CPMS="%s","%s","%s"', mem, mem, mem), 3) or ""
+        local u_m = cpms_m:match("%+CPMS:%s*(%d+)")
+        if (tonumber(u_m) or 0) > 0 then
+          local raw_m = at_exec("AT+CMGL=4", 6)
+          scan_at_list(raw_m, mem, at_exec, true)
+        end
+      end
+      local cpms = at_exec('AT+CPMS="MT","MT","MT"', 3) or ""
+      local used, tot = cpms:match("%+CPMS:%s*(%d+)%s*,%s*(%d+)")
+      if used then
+        total_used = tonumber(used) or 0
+        total_cap = tonumber(tot) or 60
+      end
+      if total_used > 0 then
+        local raw = at_exec("AT+CMGL=4", 6)
+        local n_proc = scan_at_list(raw, "MT", at_exec, true)
+        if n_proc > 0 then
+          local cpms2 = at_exec('AT+CPMS="MT","MT","MT"', 3) or ""
+          local u2 = cpms2:match("%+CPMS:%s*(%d+)")
+          if u2 then total_used = tonumber(u2) or 0 end
+        end
+      end
+      state.storage_used = total_used
+      state.storage_total = total_cap
+      state.last_poll = os.time()
+      db.flush_stale_multipart(120)
+      import_xdata_inbox()
+    end
+
+    local queued = db.get_queued()
+    if #queued > 0 then
+      at_exec("AT+CMGF=0", 3)
+      for _, msg in ipairs(queued) do
+        local pdus = pdu.encode_submit(msg.peer, msg.body, (msg.id % 255) + 1, true)
+        local all_ok = true
+        local mrs = {}
+        local last_err = ""
+        local enc = pdus[1] and pdus[1].encoding or "gsm7"
+        local total = #pdus
+        for _, seg in ipairs(pdus) do
+          local ok, mr, err = at_send_pdu(seg.tpdu_len, seg.hex)
+          if ok then
+            mrs[#mrs + 1] = tostring(mr or 0)
+          else
+            all_ok = false
+            last_err = tostring(err or "send failed")
+            break
+          end
+        end
+        db.mark_sent(msg.id, all_ok, table.concat(mrs, ","), enc, total, last_err)
+        log_msg(all_ok and "notice" or "err",
+          string.format("Outgoing SMS id=%d status=%s parts=%d enc=%s", msg.id, all_ok and "sent" or "failed", total, enc))
+      end
+    end
+  end)
+end
+
+local function setup_trigger_sock()
+  os.remove(TRIG_SOCK_PATH)
+  local s = su()
+  local ok = s:bind(TRIG_SOCK_PATH)
+  if ok then
+    s:listen(8)
+    s:settimeout(0)
+    os.execute("chmod 600 " .. TRIG_SOCK_PATH)
+    return s
+  end
+  return nil
+end
+
+db.init()
+write_pid()
+local trig_srv = setup_trigger_sock()
+local last_poll_tick = 0
+
+local function ensure_ims_if_needed()
+  if state.need_ims_enable then
+    state.need_ims_enable = false
+    last_ims_kick_ts = os.time()
+    log_msg("notice", "IMS unregistered while cellular attached; cycling ims_set_config 0->1")
+    os.execute("/usr/bin/mipc_wan_cli --ims_set_config 0 >/dev/null 2>&1; sleep 1; /usr/bin/mipc_wan_cli --ims_set_config 1 >/dev/null 2>&1 || true")
+  end
+end
+
+run_cycle(true)
+ensure_ims_if_needed()
+write_status()
+last_poll_tick = os.time()
+
+while true do
+  local woke_by_trig = false
+  if trig_srv then
+    local ready = socket.select({ trig_srv }, nil, 2)
+    if ready and #ready > 0 then
+      local cli = trig_srv:accept()
+      if cli then
+        pcall(function() cli:settimeout(0.2); cli:receive(64); cli:close() end)
+      end
+      woke_by_trig = true
+    end
+  else
+    socket.sleep(2)
+  end
+
+  local now = os.time()
+  local do_poll = (now - last_poll_tick >= 5) or (not state.ready)
+  if do_poll or woke_by_trig or #db.get_queued() > 0 then
+    run_cycle(do_poll)
+    ensure_ims_if_needed()
+    if do_poll then last_poll_tick = os.time() end
+    write_status()
+  end
+end

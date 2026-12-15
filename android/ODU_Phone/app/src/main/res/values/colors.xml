@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="odu_bg">#F8FAFF</color>
+    <color name="odu_surface">#FFFFFF</color>
+    <color name="odu_surface_tonal">#EDF2FA</color>
+    <color name="odu_primary">#0B57D0</color>
+    <color name="odu_primary_container">#D3E3FD</color>
+    <color name="odu_on_primary_container">#041E49</color>
+    <color name="odu_text_primary">#1F1F1F</color>
+    <color name="odu_text_secondary">#5F6368</color>
+    <color name="odu_divider">#E0E3E7</color>
+    <color name="odu_call_green">#146C2E</color>
+    <color name="odu_call_red">#B3261E</color>
+    <color name="odu_warn_amber">#B06000</color>
+    <color name="odu_incall_bg">#0F172A</color>
+    <color name="odu_incall_btn">#1E293B</color>
+</resources>

@@ -1,0 +1,32 @@
+name: Bug Report
+description: Report an issue with the AOD4101ZY toolkit, SMS gateway, networking, LuCI, or LAN VoIP.
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      options:
+        - Installation / CLI (odu.py)
+        - SSH Unlock (RemMagSSH.cgi)
+        - Cellular / Dual-Stack / 464XLAT / Switch
+        - LuCI / Band Manager / Cell Lock
+        - SMS Gateway (odu-smsd / API / UI)
+        - Optional LAN VoIP (Asterisk / ODU Phone)
+        - Recovery / Rollback
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: ODU Firmware & OpenWrt Version
+      placeholder: "e.g. AOD4101ZYR_1.5 / OpenWrt 21.02.7 / Linux 5.4.238"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Problem Description & Steps to Reproduce
+      description: Paste only REDACTED output from `python odu.py diagnostics`. Never include passwords, phone numbers, IMSI, IMEI, ICCID, tokens, or public IPs.
+    validations:
+      required: true

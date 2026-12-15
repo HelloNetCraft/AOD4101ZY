@@ -1,0 +1,57 @@
+#!/bin/sh
+# ==============================================================================
+# Non-Blocking Cellular Signal & Modem Diagnostic CLI (/usr/bin/signal)
+# Uses strictly sequential mipc_wan_cli queries (never parallel, never mipc_test --help)
+# ==============================================================================
+
+at_cmd() {
+    mipc_wan_cli --at_cmd="$1" 2>/dev/null | tr -d '\r'
+}
+
+COPS=$(at_cmd "AT+COPS?" | grep '+COPS:' | head -n 1)
+ERAT=$(at_cmd "AT+ERAT?" | grep '+ERAT:' | head -n 1)
+C5G=$(at_cmd "AT+C5GREG?" | grep '+C5GREG:' | head -n 1)
+CEREG=$(at_cmd "AT+CEREG?" | grep '+CEREG:' | head -n 1)
+EPB=$(at_cmd "AT+EPBSEH?" | grep '+EPBSEH:' | head -n 1)
+LOCK=$(at_cmd "AT+EMMCHLCK?" | grep '+EMMCHLCK:' | head -n 1)
+EDM3=$(at_cmd "AT+EDMFAPP=6,3" | grep '+EDMFAPP:' | head -n 1)
+EDM10=$(at_cmd "AT+EDMFAPP=6,10" | grep -E '"LTE PCC"|"NR PCC"')
+CESQ=$(at_cmd "AT+CESQ" | grep '+CESQ:' | head -n 1)
+CSQ=$(at_cmd "AT+CSQ" | grep '+CSQ:' | head -n 1)
+CGD=$(at_cmd "AT+CGDCONT?" | grep -E '^\+CGDCONT: [01],' | head -n 1)
+QTEMP=$(at_cmd "AT+QTEMP" | grep '+QTEMP:')
+
+OP=$(echo "$COPS" | awk -F'"' '{print $2}')
+ACT=$(echo "$COPS" | awk -F',' '{print $NF}' | tr -d ' ')
+case "$ACT" in
+    7) RAT="4G LTE" ;;
+    11|12|13) RAT="5G NR" ;;
+    *) RAT="Code $ACT" ;;
+esac
+
+CSQ_IDX=$(echo "$CSQ" | sed -n 's/.*+CSQ: *\([0-9]*\),.*/\1/p')
+RSSI="N/A"
+[ -n "$CSQ_IDX" ] && [ "$CSQ_IDX" -lt 32 ] 2>/dev/null && RSSI="$(( -113 + CSQ_IDX * 2 )) dBm"
+
+echo "=== Airtel Zyxel NR7002 / AOD4101ZYR Cellular Status ==="
+echo "Operator   : ${OP:-Unknown} ($RAT)"
+echo "APN        : $(echo "$CGD" | awk -F'"' '{print $4}')"
+echo "Reg (4G/5G): ${CEREG:-?} | ${C5G:-?}"
+echo "RAT Config : ${ERAT:-?}"
+echo "Band Masks : ${EPB:-?}"
+echo "Cell Lock  : ${LOCK:-?}"
+echo "Serving    : ${EDM3:-?}"
+echo "Detail     : $(echo "$EDM10" | tr '\n' ' ')"
+echo "RSSI (CSQ) : $RSSI ($CSQ)"
+echo "CESQ Raw   : ${CESQ:-?}"
+
+echo "=== Active WAN Interfaces ==="
+for d in ccmni0 ccmni1 ccmni2 ccmni3 464-clatd; do
+    if ip link show dev "$d" >/dev/null 2>&1; then
+        ADDRS=$(ip addr show dev "$d" | awk '/inet/{print $2}' | tr '\n' ' ')
+        [ -n "$ADDRS" ] && echo "  $d: $ADDRS"
+    fi
+done
+
+echo "=== Key Temperatures ==="
+echo "$QTEMP" | grep -E 'soc_max|md_5g|md_4g|nrpa_ntc|ltepa_ntc|pmic"' | sed 's/+QTEMP://g'

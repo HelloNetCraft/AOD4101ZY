@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OduPhone" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/odu_primary</item>
+        <item name="colorPrimaryContainer">@color/odu_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/odu_on_primary_container</item>
+        <item name="android:colorBackground">@color/odu_bg</item>
+        <item name="colorSurface">@color/odu_surface</item>
+        <item name="android:statusBarColor">@color/odu_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
