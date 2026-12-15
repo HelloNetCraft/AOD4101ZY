@@ -53,6 +53,12 @@ class FakeTransport:
         self.commands.append(remote_cmd)
         if "OPENWRT_RELEASE" in remote_cmd:
             return SSHResult(0, self.probe_stdout, "")
+        if "odu_deploy_runner.sh" in remote_cmd and "STARTED" in remote_cmd:
+            return SSHResult(0, "STARTED\n", "")
+        if "cat /tmp/.odu_deploy.done" in remote_cmd:
+            return SSHResult(0, "DONE:0\n", "")
+        if "cat /tmp/.odu_deploy.log" in remote_cmd:
+            return SSHResult(0, "[+] Checking OpenWrt LuCI & SMS runtime components...\n", "")
         if "sh -s" in remote_cmd and "odu_sw_inspect" in remote_cmd:
             return SSHResult(0, "VLAN 1 ports 0 1 5\n", "")
         if "sh -s" in remote_cmd and stdin_bytes and b"Checking OpenWrt LuCI" in stdin_bytes:
@@ -173,7 +179,7 @@ class TestCliIntegration(unittest.TestCase):
         ), patch("odu_manager.cli.getpass.getpass", return_value="mock_pw") as gp, patch(
             "odu_manager.cli.create_backup",
             return_value={"archive_path": str(pathlib.Path(td) / "b.tar.gz"), "member_count": 1},
-        ):
+        ), patch("odu_manager.cli.time.sleep", return_value=None):
             with patch.object(ft, "run", side_effect=run_side):
                 rc = cli.main(["auto", "--yes"])
         self.assertEqual(rc, 0)
@@ -182,20 +188,42 @@ class TestCliIntegration(unittest.TestCase):
 
     def test_deploy_recovers_from_transient_ssh_disconnect(self) -> None:
         ft = FakeTransport(EXACT_PROBE)
+        poll_calls = {"n": 0}
 
         def run_side(remote_cmd, stdin_bytes=None, timeout=30, retries=1, batch_mode=False):
-            if "sh -n /usr/bin/universal_cpe_unlock.sh" in remote_cmd:
-                return SSHResult(255, "", "client_loop: send disconnect: Connection reset")
-            if "/tmp/.odu_unlocked" in remote_cmd:
-                return SSHResult(0, "UNLOCKED\n", "")
+            if "cat /tmp/.odu_deploy.done" in remote_cmd:
+                poll_calls["n"] += 1
+                if poll_calls["n"] == 1:
+                    return SSHResult(255, "", "client_loop: send disconnect: Connection reset")
+                if poll_calls["n"] == 2:
+                    raise TimeoutError("transient bounce")
+                return SSHResult(0, "DONE:0\n", "")
             return FakeTransport.run(ft, remote_cmd, stdin_bytes, timeout, retries, batch_mode)
 
         with tempfile.TemporaryDirectory() as td, patch.object(cli, "_transport_from_args", return_value=ft), patch(
             "odu_manager.cli.create_backup",
             return_value={"archive_path": str(pathlib.Path(td) / "b.tar.gz"), "member_count": 1},
         ), patch("odu_manager.cli.time.sleep", return_value=None), patch.object(ft, "run", side_effect=run_side):
-            rc = cli.main(["deploy", "--apply"])
+            rc = cli.main(["--password", "pw", "auto", "--yes"])
         self.assertEqual(rc, 0)
+        self.assertEqual(poll_calls["n"], 3)
+
+    def test_transport_retries_transient_255(self) -> None:
+        tr = OduTransport(ip="192.168.0.1")
+        calls = {"n": 0}
+
+        def fake_subproc(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return subprocess.CompletedProcess(args[0], 255, b"", b"client_loop: send disconnect: Connection reset")
+            return subprocess.CompletedProcess(args[0], 0, b"OK\n", b"")
+
+        with patch("odu_manager.transport.subprocess.run", side_effect=fake_subproc), patch(
+            "odu_manager.transport.time.sleep", return_value=None
+        ):
+            res = tr.run("echo OK", retries=1)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(calls["n"], 2)
 
     def test_verify_stock_without_uhttpd_succeeds_cleanly(self) -> None:
         ft = FakeTransport(EXACT_PROBE)

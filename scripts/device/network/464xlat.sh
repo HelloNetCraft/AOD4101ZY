@@ -51,7 +51,9 @@ proto_464xlat_setup() {
 	iptables -t mangle -C POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || iptables -t mangle -I POSTROUTING 1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340
 
 	if command -v switch >/dev/null 2>&1; then
-		switch an8855 acl set en 0 2>/dev/null
+		if switch an8855 acl get en 2>/dev/null | grep -qi 'Enable'; then
+			switch an8855 acl set en 0 2>/dev/null
+		fi
 	fi
 
 	proto_init_update "$link" 1

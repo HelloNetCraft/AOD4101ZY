@@ -12,6 +12,7 @@ import os
 import pathlib
 import platform
 import shutil
+import subprocess
 import sys
 import tarfile
 import time
@@ -237,88 +238,128 @@ def _run_deploy(
         print(f"ERROR: Bundle upload/MD5 verification failed: {res_up.stderr.strip()}", file=sys.stderr)
         return 5
 
-    print("[4/4] Applying customisation & enabling available services...")
-    unlock_res = tr.run(
-        "/etc/init.d/universal-cpe enable 2>/dev/null || true; "
-        "sh -n /usr/bin/universal_cpe_unlock.sh && /usr/bin/universal_cpe_unlock.sh",
-        timeout=90,
-        retries=0,
-    )
-    if unlock_res.returncode == 255:
-        # Handle transient Port 0 link bounce during switch ACL/QoS setup cleanly
-        reconnected = False
-        for _ in range(10):
-            time.sleep(2)
-            if tr.tcp_probe(args.ssh_port):
-                chk = tr.run("[ -f /tmp/.odu_unlocked ] && echo UNLOCKED || echo PENDING", timeout=10, retries=0)
-                if chk.returncode == 0 and "UNLOCKED" in chk.stdout:
-                    reconnected = True
-                    break
-        if not reconnected:
-            print(f"WARN: SSH disconnected during unlock setup: {unlock_res.stderr.strip()}", file=sys.stderr)
-            return 6
-    elif unlock_res.returncode != 0:
-        print(f"WARN: universal_cpe_unlock.sh returned {unlock_res.returncode}: {unlock_res.stderr.strip()}", file=sys.stderr)
-        return 6
-
-    post_setup_sh = r"""
+    print("[4/4] Applying customisation & enabling available services (detached runner)...")
+    deploy_runner_sh = r"""#!/bin/sh
+trap '' HUP
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-echo "[+] Checking OpenWrt LuCI & SMS runtime components..."
+RC=0
 
-# Try installing missing LuCI/SMS packages cleanly only if opkg + WAN connectivity exist
-NEED_OPKG=""
-[ ! -x /usr/sbin/uhttpd ] && NEED_OPKG="$NEED_OPKG uhttpd"
-[ ! -f /www/cgi-bin/luci ] && NEED_OPKG="$NEED_OPKG luci"
-command -v sqlite3 >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG sqlite3-cli"
-command -v lua >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG lua"
-lua -e 'require("nixio")' 2>/dev/null || NEED_OPKG="$NEED_OPKG luci-lib-nixio"
-lua -e 'require("socket"); require("socket.unix")' 2>/dev/null || NEED_OPKG="$NEED_OPKG luasocket"
-lua -e 'require("ubus")' 2>/dev/null || NEED_OPKG="$NEED_OPKG libubus-lua"
+/etc/init.d/universal-cpe enable >/dev/null 2>&1 || true
+if ! sh -n /usr/bin/universal_cpe_unlock.sh || ! /usr/bin/universal_cpe_unlock.sh; then
+    RC=1
+fi
 
-if [ -n "$NEED_OPKG" ] && command -v opkg >/dev/null 2>&1; then
-    if ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1 || ping -6 -c 1 -W 3 2606:4700:4700::1111 >/dev/null 2>&1; then
-        if [ -f /etc/opkg.conf ] && ! grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null; then
-            echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+if [ "$RC" = "0" ]; then
+    echo "[+] Checking OpenWrt LuCI & SMS runtime components..."
+    NEED_OPKG=""
+    [ ! -x /usr/sbin/uhttpd ] && NEED_OPKG="$NEED_OPKG uhttpd"
+    [ ! -f /www/cgi-bin/luci ] && NEED_OPKG="$NEED_OPKG luci"
+    command -v sqlite3 >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG sqlite3-cli"
+    command -v lua >/dev/null 2>&1 || NEED_OPKG="$NEED_OPKG lua"
+    lua -e 'require("nixio")' 2>/dev/null || NEED_OPKG="$NEED_OPKG luci-lib-nixio"
+    lua -e 'require("socket"); require("socket.unix")' 2>/dev/null || NEED_OPKG="$NEED_OPKG luasocket"
+    lua -e 'require("ubus")' 2>/dev/null || NEED_OPKG="$NEED_OPKG libubus-lua"
+
+    if [ -n "$NEED_OPKG" ] && command -v opkg >/dev/null 2>&1; then
+        if (ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1 || ping -6 -c 1 -W 3 2606:4700:4700::1111 >/dev/null 2>&1) && nslookup downloads.openwrt.org >/dev/null 2>&1; then
+            if [ -f /etc/opkg.conf ] && ! grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null; then
+                echo 'arch aarch64_generic 15' >> /etc/opkg.conf
+            fi
+            opkg update >/dev/null 2>&1 || true
+            for pkg in $NEED_OPKG; do
+                opkg install "$pkg" >/dev/null 2>&1 || true
+            done
+        else
+            echo "[!] INFO: Package feed offline/unreachable; skipping opkg install for:$NEED_OPKG"
         fi
-        opkg update >/dev/null 2>&1 || true
-        for pkg in $NEED_OPKG; do
-            opkg install "$pkg" >/dev/null 2>&1 || true
-        done
+    fi
+
+    if [ -x /usr/sbin/uhttpd ] && command -v uci >/dev/null 2>&1 && uci -q get uhttpd.main >/dev/null 2>&1; then
+        uci set uhttpd.main.error_page='/cgi-bin/api'
+        uci set uhttpd.main.rfc1918_filter='1'
+        uci commit uhttpd
+        [ -x /usr/bin/web_ports_setup.sh ] && /usr/bin/web_ports_setup.sh </dev/null >/dev/null 2>&1 || true
+        rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+        [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart </dev/null >/dev/null 2>&1 || true
+        [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart </dev/null >/dev/null 2>&1 || true
     else
-        echo "[!] WARN: Offline; skipping opkg install for:$NEED_OPKG"
+        echo "[!] INFO: uhttpd/LuCI not installed on this firmware; keeping stock mini_httpd WebUI."
+        [ -x /usr/bin/web_ports_setup.sh ] && /usr/bin/web_ports_setup.sh </dev/null >/dev/null 2>&1 || true
+    fi
+
+    if command -v lua >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1 && \
+       lua -e 'require("nixio"); require("socket.unix"); require("luci.jsonc"); require("ubus")' 2>/dev/null && \
+       [ -S /dev/adb_atci_socket ]; then
+        lua -e 'package.path="/usr/lib/lua/?.lua;"..package.path; local db=require("odu_sms.db"); db.init(); db.ensure_token()' || true
+        /etc/init.d/odu-smsd enable </dev/null >/dev/null 2>&1 || true
+        /etc/init.d/odu-smsd restart </dev/null >/dev/null 2>&1 || /etc/init.d/odu-smsd start </dev/null >/dev/null 2>&1 || true
+    else
+        echo "[!] INFO: SMS runtime deps or /dev/adb_atci_socket absent; core cellular unlock remains active."
     fi
 fi
 
-# Configure uhttpd + LuCI ONLY if uhttpd & UCI uhttpd.main actually exist
-if [ -x /usr/sbin/uhttpd ] && command -v uci >/dev/null 2>&1 && uci -q get uhttpd.main >/dev/null 2>&1; then
-    uci set uhttpd.main.error_page='/cgi-bin/api'
-    uci set uhttpd.main.rfc1918_filter='1'
-    uci commit uhttpd
-    [ -x /usr/bin/web_ports_setup.sh ] && /usr/bin/web_ports_setup.sh 2>/dev/null || true
-    rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
-    [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1 || true
-    [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
-else
-    echo "[!] INFO: uhttpd/LuCI not installed on this firmware; keeping stock mini_httpd WebUI."
-fi
-
-# Enable SMS gateway daemon ONLY if Lua/SQLite/atcid dependencies exist
-if command -v lua >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1 && \
-   lua -e 'require("nixio"); require("socket.unix"); require("luci.jsonc"); require("ubus")' 2>/dev/null && \
-   [ -S /dev/adb_atci_socket ]; then
-    lua -e 'package.path="/usr/lib/lua/?.lua;"..package.path; local db=require("odu_sms.db"); db.init(); db.ensure_token()' || true
-    /etc/init.d/odu-smsd enable >/dev/null 2>&1 || true
-    /etc/init.d/odu-smsd restart >/dev/null 2>&1 || /etc/init.d/odu-smsd start >/dev/null 2>&1 || true
-else
-    echo "[!] INFO: SMS runtime deps or /dev/adb_atci_socket absent; core cellular unlock remains active."
-fi
+printf 'DONE:%s\n' "$RC" > /tmp/.odu_deploy.done.tmp && mv /tmp/.odu_deploy.done.tmp /tmp/.odu_deploy.done
 """.lstrip("\n")
 
-    res_setup = tr.run("sh -s", stdin_bytes=post_setup_sh.encode("utf-8"), timeout=120)
-    if res_setup.stdout.strip():
-        print(res_setup.stdout.strip())
-    if res_setup.returncode != 0:
-        print(f"WARN: Setup script returned {res_setup.returncode}: {res_setup.stderr.strip()}", file=sys.stderr)
+    launch_res = tr.run(
+        "rm -f /tmp/.odu_deploy.done /tmp/.odu_deploy.done.tmp /tmp/.odu_deploy.log /tmp/.odu_deploy_runner.sh && "
+        "cat > /tmp/.odu_deploy_runner.sh && chmod 700 /tmp/.odu_deploy_runner.sh && "
+        "sh -n /tmp/.odu_deploy_runner.sh && "
+        "(/tmp/.odu_deploy_runner.sh </dev/null >/tmp/.odu_deploy.log 2>&1 &) && echo STARTED",
+        stdin_bytes=deploy_runner_sh.encode("utf-8"),
+        timeout=30,
+        retries=1,
+    )
+    if launch_res.returncode != 0 or "STARTED" not in launch_res.stdout:
+        print(
+            f"WARN: Failed to launch detached setup runner ({launch_res.returncode}): {launch_res.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return 6
+
+    final_rc: Optional[int] = None
+    bounce_noted = False
+    for _ in range(75):
+        time.sleep(2)
+        try:
+            poll_res = tr.run("cat /tmp/.odu_deploy.done 2>/dev/null || echo RUNNING", timeout=10, retries=1)
+        except TimeoutError:
+            if not bounce_noted:
+                print("      [~] Waiting for ODU SSH to recover after transient link/firewall reload...")
+                bounce_noted = True
+            tr.tcp_probe(getattr(args, "ssh_port", tr.port), timeout=2.0)
+            continue
+
+        if poll_res.returncode == 255:
+            if not bounce_noted:
+                print("      [~] Reconnecting after transient SSH/switch link reset...")
+                bounce_noted = True
+            tr.tcp_probe(getattr(args, "ssh_port", tr.port), timeout=2.0)
+            continue
+
+        if poll_res.returncode == 0:
+            for line in poll_res.stdout.splitlines():
+                if line.startswith("DONE:"):
+                    val = line.split(":", 1)[1].strip()
+                    final_rc = int(val) if val.isdigit() else 1
+                    break
+            if final_rc is not None:
+                break
+
+    log_res = tr.run(
+        "cat /tmp/.odu_deploy.log 2>/dev/null || true; "
+        "rm -f /tmp/.odu_deploy.done /tmp/.odu_deploy.done.tmp /tmp/.odu_deploy_runner.sh",
+        timeout=15,
+        retries=1,
+    )
+    if log_res.stdout.strip():
+        print(redact_text(log_res.stdout.strip()))
+
+    if final_rc is None:
+        print("WARN: Timed out waiting for /tmp/.odu_deploy_runner.sh completion on ODU.", file=sys.stderr)
+        return 6
+    if final_rc != 0:
+        print(f"WARN: Setup runner exited with status {final_rc}. See ODU deploy log above.", file=sys.stderr)
         return 6
 
     print("Deployment completed successfully.")
@@ -456,6 +497,17 @@ def cmd_rollback(args: argparse.Namespace, tr: Optional[OduTransport] = None) ->
 
 def cmd_auto(args: argparse.Namespace) -> int:
     """Single-session automated end-to-end onboarding (asks password ONCE)."""
+    try:
+        rev = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if rev.returncode == 0 and rev.stdout.strip():
+            print(f"Toolkit build: {rev.stdout.strip()}")
+    except Exception:
+        pass
     print("[Step 1/6] Running host & ODU doctor preflight...")
     if cmd_doctor(args) != 0:
         return 1
@@ -541,7 +593,7 @@ def cmd_auto(args: argparse.Namespace) -> int:
             return rc_cfg
 
     print("\n[Step 5/6] Deploying OpenWrt scripts, LuCI pages, dual-stack & SMS Gateway...")
-    dep_ns = argparse.Namespace(apply=True, force_untested=args.force_untested)
+    dep_ns = argparse.Namespace(apply=True, force_untested=args.force_untested, ssh_port=args.ssh_port)
     rc_dep = _run_deploy(tr, dep_ns, skip_backup=True)
     if rc_dep != 0:
         return rc_dep

@@ -8,6 +8,19 @@
 # ==============================================================================
 
 if [ ! -x /usr/sbin/uhttpd ] || ! command -v uci >/dev/null 2>&1 || ! uci -q get uhttpd.main >/dev/null 2>&1; then
+    # Stock firmware without uhttpd: ensure mini_httpd remains on 80/443 if previously shifted
+    if [ -f /etc/mini_httpd1.conf ] && grep -q '^port=8080$' /etc/mini_httpd1.conf; then
+        sed -i 's/^port=8080$/port=80/; /^host=127\.0\.0\.1$/d' /etc/mini_httpd1.conf
+        [ -f /tmp/mini_httpd1.pid ] && kill "$(cat /tmp/mini_httpd1.pid 2>/dev/null)" 2>/dev/null || true
+        sleep 1
+        /usr/bin/mini_httpd -C /etc/mini_httpd1.conf </dev/null >/dev/null 2>&1 || true
+    fi
+    if [ -f /etc/mini_httpd2.conf ] && grep -q '^port=8443$' /etc/mini_httpd2.conf; then
+        sed -i 's/^port=8443$/port=443/' /etc/mini_httpd2.conf
+        [ -f /tmp/mini_httpd2.pid ] && kill "$(cat /tmp/mini_httpd2.pid 2>/dev/null)" 2>/dev/null || true
+        sleep 1
+        /usr/bin/mini_httpd -C /etc/mini_httpd2.conf </dev/null >/dev/null 2>&1 || true
+    fi
     exit 0
 fi
 

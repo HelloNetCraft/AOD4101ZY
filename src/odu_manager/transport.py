@@ -131,11 +131,15 @@ class OduTransport:
                         capture_output=True,
                         timeout=timeout,
                     )
-                return SSHResult(
+                res = SSHResult(
                     proc.returncode,
                     proc.stdout.decode("utf-8", errors="replace"),
                     proc.stderr.decode("utf-8", errors="replace"),
                 )
+                if res.returncode == 255 and attempt < retries:
+                    time.sleep(2.0)
+                    continue
+                return res
             except subprocess.TimeoutExpired as exc:
                 last_exc = exc
                 if attempt < retries:

@@ -14,7 +14,9 @@
 logger -t clat_hotplug "Interface event for: ${INTERFACE:-manual} action: ${ACTION:-align}"
 
 if command -v switch >/dev/null 2>&1; then
-    switch an8855 acl set en 0 >/dev/null 2>&1 || true
+    if switch an8855 acl get en 2>/dev/null | grep -qi 'Enable'; then
+        switch an8855 acl set en 0 >/dev/null 2>&1 || true
+    fi
 fi
 if command -v greTool >/dev/null 2>&1; then
     greTool whitelist reset >/dev/null 2>&1 || true

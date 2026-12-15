@@ -26,6 +26,7 @@ if [ -f "$LOCK_FILE" ]; then
     fi
 fi
 echo $$ > "$LOCK_FILE"
+trap '' HUP
 trap 'rm -f "$LOCK_FILE"' EXIT INT TERM
 
 log_step() {
@@ -374,7 +375,7 @@ done
 if [ "$DHCP_CHANGED" = "1" ] && [ -f /etc/IPP_file/udhcpd.conf ]; then
     killall udhcpd 2>/dev/null || true
     sleep 1
-    /usr/sbin/udhcpd /etc/IPP_file/udhcpd.conf >/dev/null 2>&1 &
+    /usr/sbin/udhcpd /etc/IPP_file/udhcpd.conf </dev/null >/dev/null 2>&1 &
 fi
 
 if [ -x /usr/bin/web_ports_setup.sh ]; then
@@ -395,7 +396,7 @@ if [ "$START_WATCHDOG" = "1" ] && [ -x /usr/bin/odu_watchdog.sh ]; then
         if [ -x /etc/init.d/universal-cpe ]; then
             /etc/init.d/universal-cpe start >/dev/null 2>&1 || true
         else
-            /usr/bin/odu_watchdog.sh >/dev/null 2>&1 &
+            /usr/bin/odu_watchdog.sh </dev/null >/dev/null 2>&1 &
         fi
     fi
 fi
