@@ -128,7 +128,7 @@ if [ -x /usr/sbin/dropbear ] && [ -f /etc/mycert/ssh.rsa ]; then
     fi
 fi
 
-# Sync admin password hash from /etc/passwd into /etc/shadow so rpcd/LuCI login works across reboots
+# Sync admin password hash from /etc/passwd into /etc/shadow & ensure rpcd allows admin login
 if [ -f /etc/passwd ] && [ -f /etc/shadow ]; then
     ADMIN_HASH=$(awk -F: '$1=="admin"{print $2}' /etc/passwd)
     SHADOW_HASH=$(awk -F: '$1=="admin"{print $2}' /etc/shadow)
@@ -136,7 +136,18 @@ if [ -f /etc/passwd ] && [ -f /etc/shadow ]; then
         sed -i '/^admin:/d' /etc/shadow
         printf 'admin:%s:18724:0:99999:7:::\n' "$ADMIN_HASH" >> /etc/shadow
         chmod 600 /etc/shadow
-        [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1 || true
+        [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart </dev/null >/dev/null 2>&1 || true
+    fi
+fi
+if command -v uci >/dev/null 2>&1 && uci -q get rpcd.@rpcd[0] >/dev/null 2>&1; then
+    if ! uci show rpcd 2>/dev/null | grep -q "username='admin'"; then
+        uci add rpcd login >/dev/null 2>&1
+        uci set rpcd.@login[-1].username='admin'
+        uci set rpcd.@login[-1].password='$p$admin'
+        uci add_list rpcd.@login[-1].read='*'
+        uci add_list rpcd.@login[-1].write='*'
+        uci commit rpcd 2>/dev/null || true
+        [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart </dev/null >/dev/null 2>&1 || true
     fi
 fi
 

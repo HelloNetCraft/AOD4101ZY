@@ -352,6 +352,54 @@ function Invoke-HttpProbe([string]$Path, [bool]$UseHttps = $false) {
     }
 }
 
+function Install-UhttpdViaPcRelay {
+    Write-Host "  [+] ODU lacks uhttpd; trying official OpenWrt 21.02.7 aarch64_generic feed via this PC..."
+    $baseUrl = "https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/base"
+    try {
+        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 -bor [System.Net.SecurityProtocolType]::Tls11 -bor [System.Net.SecurityProtocolType]::Tls
+        $wc = New-Object System.Net.WebClient
+        $wc.Headers.Add("User-Agent", "AOD4101ZY-Installer/1.0")
+        $pkgIndex = $wc.DownloadString("$baseUrl/Packages")
+    } catch {
+        Write-Host "      [!] PC cannot reach downloads.openwrt.org; watchdog will auto-install uhttpd once SIM WAN connects."
+        return
+    }
+    $pkgMeta = @{}
+    foreach ($blk in ($pkgIndex -split '(?:\r?\n){2,}')) {
+        $mName = [regex]::Match($blk, '(?m)^Package:\s*(\S+)')
+        $mFile = [regex]::Match($blk, '(?m)^Filename:\s*(\S+)')
+        $mSha  = [regex]::Match($blk, '(?m)^SHA256sum:\s*([0-9a-fA-F]{64})')
+        if ($mName.Success -and $mFile.Success -and $mSha.Success) {
+            $pkgMeta[$mName.Groups[1].Value] = @{ File = $mFile.Groups[1].Value; Sha = $mSha.Groups[1].Value.ToLowerInvariant() }
+        }
+    }
+    $wanted = @("uhttpd", "uhttpd-mod-ubus", "uhttpd-mod-lua", "libustream-openssl20201210", "libubox20210516", "libjson-c5", "libblobmsg-json20210516", "libjson-script20210516", "libubus20210630")
+    $installedRes = Invoke-OduSsh "opkg list-installed 2>/dev/null | cut -d' ' -f1" -TimeoutSec 15 -Retries 1
+    $installedSet = @{}
+    foreach ($ln in ($installedRes.Stdout -split "`r?`n")) {
+        $n = $ln.Trim()
+        if ($n) { $installedSet[$n] = $true }
+    }
+    $toInstall = @()
+    foreach ($p in $wanted) {
+        if (-not $installedSet.ContainsKey($p) -and $pkgMeta.ContainsKey($p)) { $toInstall += $p }
+    }
+    if ($toInstall.Count -eq 0) { return }
+    [void](Invoke-OduSsh "rm -rf /tmp/.odu_ipks && mkdir -p /tmp/.odu_ipks" -TimeoutSec 10 -Retries 1)
+    foreach ($p in $toInstall) {
+        $meta = $pkgMeta[$p]
+        $rawIpk = $wc.DownloadData("$baseUrl/$($meta.File)")
+        $sha = (([System.Security.Cryptography.SHA256]::Create()).ComputeHash($rawIpk) | ForEach-Object { $_.ToString("x2") }) -join ""
+        if ($sha -ne $meta.Sha) { throw "SHA-256 mismatch downloading $($meta.File)" }
+        $fname = Split-Path $meta.File -Leaf
+        $upIpk = Invoke-OduSsh "cat > '/tmp/.odu_ipks/$fname'" -StdinBytes $rawIpk -TimeoutSec 30 -Retries 1
+        if ($upIpk.Code -ne 0) { throw "Failed uploading $fname to ODU" }
+    }
+    $instCmd = "grep -q 'arch aarch64_generic' /etc/opkg.conf 2>/dev/null || echo 'arch aarch64_generic 15' >> /etc/opkg.conf; opkg install /tmp/.odu_ipks/*.ipk >/tmp/.odu_opkg.log 2>&1 || opkg install --nodeps /tmp/.odu_ipks/*.ipk >>/tmp/.odu_opkg.log 2>&1 || true; rm -rf /tmp/.odu_ipks; [ -x /usr/sbin/uhttpd ] && echo UHTTPD_INSTALLED || cat /tmp/.odu_opkg.log"
+    $instRes = Invoke-OduSsh $instCmd -TimeoutSec 45 -Retries 1
+    Write-Host ("      " + ($instRes.Stdout.Trim() -replace "`r?`n", "`n      "))
+}
+
 function Invoke-StandaloneMain {
     Write-Host "============================================================================"
     Write-Host " Airtel Zyxel NR7002 / AOD4101ZYR - Standalone Customisation, LuCI & SMS"
@@ -556,6 +604,14 @@ echo "HAS_UHTTPD=$([ -x /usr/sbin/uhttpd ] && echo 1 || echo 0)"
         return 5
     }
 
+    if ($det["HAS_UHTTPD"] -ne "1") {
+        try {
+            Install-UhttpdViaPcRelay
+        } catch {
+            Write-Host "      [!] PC uhttpd relay skipped: $($_.Exception.Message)"
+        }
+    }
+
     Write-Host "  [4/4] Enabling Physical SIM, 464XLAT, LuCI (uhttpd) & SMS via detached runner..."
     $runnerSh = @'
 #!/bin/sh
@@ -597,9 +653,9 @@ if [ "$RC" = "0" ]; then
             fi
             if [ -f /etc/opkg/distfeeds.conf ] && ! grep -q 'downloads\.openwrt\.org' /etc/opkg/distfeeds.conf 2>/dev/null; then
                 cat << 'FEEDEOF' >> /etc/opkg/distfeeds.conf
-src/gz openwrt_base https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_cortex-a55/base
-src/gz openwrt_luci https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_cortex-a55/luci
-src/gz openwrt_packages https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_cortex-a55/packages
+src/gz openwrt_base https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/base
+src/gz openwrt_luci https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/luci
+src/gz openwrt_packages https://downloads.openwrt.org/releases/21.02.7/packages/aarch64_generic/packages
 FEEDEOF
             fi
             opkg update >/dev/null 2>&1 || true
