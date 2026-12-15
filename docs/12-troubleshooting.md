@@ -32,3 +32,8 @@
 ### 7. Cell Lock locked onto a cell with no data
 - On MediaTek T750, `AT+EMMCHLCK` requires RAT codes `7` (LTE), `11` (NR), or `2` (UMTS), followed by `AT+CFUN=4 -> AT+CFUN=1` and `/usr/bin/modem_reconnect.sh`.
 - To clear cell lock over SSH: `mipc_wan_cli --at_cmd='AT+EMMCHLCK=0' && /usr/bin/modem_reconnect.sh`.
+
+### 8. LuCI shows `No valid theme found` or `/ubus` returns `404`
+- Some stock vendor firmware builds lack `libc` in `/usr/lib/opkg/status` and ship an older `/lib/libubus.so.20210603`, causing `opkg install` to fail and leaving `luci-theme-bootstrap`, `uhttpd-mod-ubus`, and `uhttpd-mod-lua` missing.
+- Both `airtel_AOD4101ZY_standalone.bat` and `odu.py deploy --apply` automatically handle this by extracting `./data.tar.gz` from SHA-256-verified OpenWrt `21.02.7` packages (without overwriting vendor `/lib/libubus.so.20210603` or `/lib/libustream-ssl.so`) and re-running LuCI setup.
+- If you see this after an interrupted install, make sure your PC has temporary internet access (Wi-Fi/hotspot) and run `airtel_AOD4101ZY_standalone.bat` or `python odu.py deploy --apply` again.

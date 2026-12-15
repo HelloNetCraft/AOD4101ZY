@@ -1,10 +1,25 @@
-# 07 — Automatic End-to-End Installation (`odu.py` & `airtel_AOD4101ZY.bat`)
+# 07 — Automatic Installation (Windows & CLI)
 
-`odu.py` implements the entire verified workflow in one standard-library Python CLI. Mutating steps default to **dry-run** and require `--apply`. For Windows users onboarding another unit of the same **NR7002 / AOD4101ZYR** model, [airtel_AOD4101ZY.bat](../airtel_AOD4101ZY.bat) automates Steps 1–6 in a single guided run.
+For most Windows users, **[airtel_AOD4101ZY_standalone.bat](../airtel_AOD4101ZY_standalone.bat)** is the easiest way to install everything on an **Airtel Zyxel NR7002 / AOD4101ZYR** unit.
+
+- **No Python or extra repo files needed:** `airtel_AOD4101ZY_standalone.bat` works by itself on Windows 10/11 (PowerShell + built-in OpenSSH).
+- **Works even before inserting a SIM:** It enables physical SIM mode (`USE_USIM=1`) automatically so you can insert a Jio/Airtel/Vi SIM later and get plug-and-play IPv4 + IPv6 internet.
+- **No-internet fallback for LuCI:** If the router cannot run `opkg install` due to stripped vendor `opkg` metadata, your PC downloads the verified OpenWrt `21.02.7` LuCI `.ipk` packages and installs them cleanly onto the router.
+
+If you prefer the full Python toolkit (which also creates local SHA-256 backups and supports diagnostics/rollback), use [airtel_AOD4101ZY.bat](../airtel_AOD4101ZY.bat) or `odu.py`.
 
 ---
 
-## Automatic Windows Batch Installer (`airtel_AOD4101ZY.bat`)
+## Option 1: Standalone One-File Installer (`airtel_AOD4101ZY_standalone.bat`)
+
+1. Connect your PC directly to the ODU LAN port (router IP `192.168.0.1`).
+2. Double-click `airtel_AOD4101ZY_standalone.bat` (or run it from Command Prompt).
+3. Enter your router `admin` password when asked.
+4. Wait for the setup and automatic verification to finish, then open `http://192.168.0.1/`.
+
+---
+
+## Option 2: Full Python Toolkit (`airtel_AOD4101ZY.bat` & `odu.py`)
 
 Run directly by double-clicking `airtel_AOD4101ZY.bat` or from Windows CMD / PowerShell:
 
