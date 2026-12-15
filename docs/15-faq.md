@@ -21,7 +21,7 @@ python odu.py configure --sim-mode auto --apply
 ```
 
 ### Q6: Can I install SMS Gateway without installing Asterisk VoIP?
-**Yes (default behavior).** `python odu.py deploy --apply` installs core unlock scripts, LuCI, and SMS Gateway cleanly without Asterisk. Pass `--with-voip` only if you specifically want the optional LAN SIP PBX.
+**Yes (default behavior).** `python odu.py deploy --apply` installs core customisation scripts, LuCI, and SMS Gateway cleanly without Asterisk. Pass `--with-voip` only if you specifically want the optional LAN SIP PBX.
 
 ### Q7: Can `ODU Phone` make calls to ordinary cellular numbers via the SIM?
 **No.** Local extension calling (`1001`–`1003`, `600`, `601`) works over LAN SIP/RTP, while cellular PSTN voice calling is **NOT AVAILABLE** on the audited firmware/hardware (`+CAVIMS: 0`, no ALSA/PCM audio path). See [13-cellular-voice-limitations.md](13-cellular-voice-limitations.md).

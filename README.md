@@ -1,11 +1,11 @@
-# AOD4101ZY — Airtel Zyxel NR7002 / AOD4101ZYR Unlock & OpenWrt Toolkit
+# AOD4101ZY — Airtel Zyxel NR7002 / AOD4101ZYR Customisation & OpenWrt Toolkit
 
 [![CI](https://github.com/HelloNetCraft/AOD4101ZY/actions/workflows/ci.yml/badge.svg)](https://github.com/HelloNetCraft/AOD4101ZY/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OpenWrt 21.02.7](https://img.shields.io/badge/OpenWrt-21.02.7-00B5E2.svg)](docs/06-openwrt-setup.md)
 [![Hardware: NR7002 / F4101](https://img.shields.io/badge/Target-NR7002%20%2F%20AOD4101ZYR-orange.svg)](docs/01-hardware-compatibility.md)
 
-Safe, automated OpenWrt management, universal SIM/cellular unlock, dual-stack 464XLAT routing, custom LuCI modem UI, persistent SIM **SMS Gateway**, and optional **LAN VoIP** toolkit for the **Airtel Zyxel NR7002 / AOD4101ZYR (MitraStar F4101)** 5G ODU.
+Safe, automated OpenWrt management, universal SIM/cellular customisation, dual-stack 464XLAT routing, custom LuCI modem UI, persistent SIM **SMS Gateway**, and optional **LAN VoIP** toolkit for the **Airtel Zyxel NR7002 / AOD4101ZYR (MitraStar F4101)** 5G ODU.
 
 ---
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Top-level CLI wrapper for Airtel Zyxel NR7002 / AOD4101ZYR OpenWrt Toolkit."""
+"""Top-level CLI wrapper for Airtel Zyxel NR7002 / AOD4101ZYR Customisation & OpenWrt Toolkit."""
 
 import pathlib
 import sys

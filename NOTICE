@@ -1,5 +1,5 @@
-AOD4101ZY OpenWrt & Unlock Toolkit
-====================================
+AOD4101ZY OpenWrt & Customisation Toolkit
+===========================================
 
 This repository contains newly authored tooling (`odu.py`, `src/`, installers,
 `sms_gateway/`, LuCI views, and documentation) licensed under the MIT License

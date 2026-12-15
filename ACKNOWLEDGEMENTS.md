@@ -4,7 +4,7 @@ We gratefully acknowledge the researchers, maintainers, and open-source communit
 
 ---
 
-## 1. Upstream Hardware & Unlock Research References
+## 1. Upstream Hardware & Customisation Research References
 
 | Source | Relationship | Contribution & Adaptation Scope |
 |---|---|---|

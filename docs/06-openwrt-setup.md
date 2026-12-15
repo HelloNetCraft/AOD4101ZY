@@ -6,7 +6,7 @@ The tested Zyxel NR7002 / AOD4101ZYR unit ships an **OpenWrt 21.02.7 (`r16847-f8
 
 When `odu.py discover` confirms `OPENWRT_RELEASE=21.02.7` and `uhttpd` is present:
 - Flashing is skipped automatically.
-- All unlock, LuCI, firewall, and SMS Gateway layers deploy cleanly onto `/overlay`.
+- All customisation, LuCI, firewall, and SMS Gateway layers deploy cleanly onto `/overlay`.
 
 ---
 

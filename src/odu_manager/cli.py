@@ -240,7 +240,7 @@ def cmd_configure(args: argparse.Namespace) -> int:
     conf_text = "\n".join(conf_lines) + "\n"
     if not args.apply:
         print(json.dumps({"dry_run": True, "target": "/etc/universal_cpe.conf", "content": conf_lines}, indent=2))
-        print("\n[DRY-RUN] Re-run with '--apply' to write /etc/universal_cpe.conf and reload unlock script.")
+        print("\n[DRY-RUN] Re-run with '--apply' to write /etc/universal_cpe.conf and reload customisation script.")
         return 0
 
     tr = _transport_from_args(args)
@@ -335,7 +335,7 @@ def cmd_rollback(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="odu.py",
-        description="Airtel Zyxel NR7002 / AOD4101ZYR OpenWrt Unlock, SMS & LAN VoIP Toolkit",
+        description="Airtel Zyxel NR7002 / AOD4101ZYR OpenWrt Customisation, SMS & LAN VoIP Toolkit",
     )
     ap.add_argument("--ip", default="192.168.0.1", help="ODU LAN IP address (default: 192.168.0.1)")
     ap.add_argument("--user", default="admin", help="SSH/WebUI admin username (default: admin)")

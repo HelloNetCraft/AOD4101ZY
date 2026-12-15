@@ -55,7 +55,7 @@ echo   1. Checks Windows Python 3.8+, OpenSSH client, and ODU LAN reachability
 echo   2. Automatically unlocks LAN SSH (TCP 22) via RemMagSSH.cgi if closed
 echo   3. Validates exact NR7002 / AOD4101ZYR hardware/firmware compatibility
 echo   4. Takes a mandatory SHA-256 verified backup into .\backups\
-echo   5. Deploys OpenWrt unlock, 464XLAT/dual-stack, AN8855 ACL uncap, LuCI ^& SMS Gateway
+echo   5. Deploys OpenWrt customisation, 464XLAT/dual-stack, AN8855 ACL uncap, LuCI ^& SMS Gateway
 echo   6. Optionally configures SIM slot (--sim auto^|1^|0) and LAN VoIP (--with-voip)
 echo   7. Verifies live connectivity, LuCI, ACS safety, and SMS API
 echo.
@@ -133,7 +133,7 @@ if "%DRY_RUN%"=="1" (
 
 if "%AUTO_YES%"=="0" (
     echo.
-    echo Ready to validate hardware compatibility, back up %ODU_IP%, and deploy OpenWrt/SMS.
+    echo Ready to validate hardware compatibility, back up %ODU_IP%, and deploy OpenWrt customisation ^& SMS.
     set /p CONFIRM_GO="Continue? [Y/N]: "
     if /I not "!CONFIRM_GO!"=="Y" (
         echo Cancelled by user. No device changes were made.
