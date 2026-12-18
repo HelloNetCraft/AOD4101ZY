@@ -18,9 +18,10 @@ if command -v switch >/dev/null 2>&1; then
         switch an8855 acl set en 0 >/dev/null 2>&1 || true
     fi
 fi
-if command -v greTool >/dev/null 2>&1; then
-    greTool whitelist reset >/dev/null 2>&1 || true
-fi
+iptables -F GRE_FORWARD >/dev/null 2>&1 || true
+ip6tables -F GRE_FORWARD >/dev/null 2>&1 || true
+iptables -D FORWARD -j GRE_FORWARD >/dev/null 2>&1 || true
+ip6tables -D FORWARD -j GRE_FORWARD >/dev/null 2>&1 || true
 
 echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
 echo 1 > /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || true
@@ -76,6 +77,12 @@ sync_lan_v6() {
     ACT_PFX=$(echo "$ACT_V6" | cut -d: -f1-4)
     [ -z "$ACT_PFX" ] && return 0
 
+    for old_v6 in $(ip -6 addr show dev br0 scope global 2>/dev/null | awk '/inet6 /{print $2}'); do
+        case "$old_v6" in
+            "${ACT_PFX}:"*) ;;
+            *) ip -6 addr del "$old_v6" dev br0 >/dev/null 2>&1 || true ;;
+        esac
+    done
     for old_rt in $(ip -6 route show dev br0 2>/dev/null | awk '/::\/64/{print $1}' | grep -v '^fe80:'); do
         if [ "$old_rt" != "${ACT_PFX}::/64" ]; then
             ip -6 route del "$old_rt" dev br0 >/dev/null 2>&1 || true
@@ -206,15 +213,20 @@ if [ -r /proc/net/nat46/control ]; then
         iptables -t nat -C POSTROUTING -o 464-clatd -j MASQUERADE 2>/dev/null || iptables -t nat -I POSTROUTING 1 -o 464-clatd -j MASQUERADE
         ip6tables -C FORWARD -i 464-clatd -o ccmni+ -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i 464-clatd -o ccmni+ -j ACCEPT
         ip6tables -C FORWARD -i ccmni+ -o 464-clatd -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i ccmni+ -o 464-clatd -j ACCEPT
-        ip6tables -C FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
-        ip6tables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
         logger -t clat_hotplug "464XLAT aligned on ${ACT_IF:-unknown} with CLAT_IP6=$CLAT_IP6 (MTU 1360, br0 ${ACT_PFX:-?}::/64)"
     fi
-elif [ -n "$ACT_V6" ]; then
-    # Native IPv4 + IPv6 carrier: keep LAN /64 route & radvd synced on br0
+fi
+
+# Always ensure native IPv4 + IPv6 LAN<->WAN forwarding, NAT & radvd sync (even when nat46 module exists alongside native IPv4)
+if [ -n "$ACT_V6" ]; then
     sync_lan_v6
 fi
+iptables -C FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
+iptables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -t nat -C POSTROUTING -o ccmni+ -j MASQUERADE 2>/dev/null || iptables -t nat -I POSTROUTING 1 -o ccmni+ -j MASQUERADE
+ip6tables -C FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
+ip6tables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
 # Always ensure TCP MSS clamping (fits 1360-byte 464XLAT IPv4 / 1380-byte Jio IPv6 PMTU)
 iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true

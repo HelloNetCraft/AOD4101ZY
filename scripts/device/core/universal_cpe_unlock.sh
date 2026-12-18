@@ -90,9 +90,10 @@ if command -v switch >/dev/null 2>&1; then
         fi
     done
 fi
-if command -v greTool >/dev/null 2>&1; then
-    greTool whitelist reset >/dev/null 2>&1 || true
-fi
+iptables -F GRE_FORWARD 2>/dev/null || true
+ip6tables -F GRE_FORWARD 2>/dev/null || true
+iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
+ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 
 if [ -x /etc/init.d/mdlogger ]; then
     /etc/init.d/mdlogger disable 2>/dev/null || true
@@ -275,6 +276,8 @@ if command -v ebtables >/dev/null 2>&1; then
 fi
 iptables -F GRE_FORWARD 2>/dev/null || true
 ip6tables -F GRE_FORWARD 2>/dev/null || true
+iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
+ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 
 for port in 22 23 80 443 5555 7547 8443 17171 17172; do
     add_ipt_rule_once iptables filter INPUT -i ccmni+ -p tcp --dport "$port" -j DROP
@@ -299,6 +302,8 @@ add_ipt_rule_once ip6tables filter INPUT -i lo -j ACCEPT
 add_ipt_rule_once ip6tables filter INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 add_ipt_rule_once ip6tables filter OUTPUT -j ACCEPT
 
+iptables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+iptables -D FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
 add_ipt_rule_once iptables filter FORWARD -i br0 -o 464-clatd -j ACCEPT
 add_ipt_rule_once iptables filter FORWARD -i 464-clatd -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 add_ipt_rule_once iptables filter FORWARD -i br0 -o ccmni+ -j ACCEPT
@@ -312,6 +317,8 @@ iptables -t mangle -D POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set
 add_ipt_rule_once iptables mangle FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1320
 add_ipt_rule_once iptables mangle POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1320
 
+ip6tables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+ip6tables -D FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
 add_ipt_rule_once ip6tables filter FORWARD -i br0 -o ccmni+ -j ACCEPT
 add_ipt_rule_once ip6tables filter FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 add_ipt_rule_once ip6tables filter FORWARD -i 464-clatd -o ccmni+ -j ACCEPT
@@ -341,6 +348,12 @@ else
     done
     DNS_CHANGED=0
     if [ -f /etc/dnsmasq.conf ]; then
+        if [ -n "$ACT_WAN" ] && grep -qE '^server=.*@ccmni[0-9]+$' /etc/dnsmasq.conf 2>/dev/null; then
+            if grep -E '^server=.*@ccmni[0-9]+$' /etc/dnsmasq.conf | grep -qv "@${ACT_WAN}$"; then
+                sed -i '/^server=.*@ccmni[0-9]\+$/d' /etc/dnsmasq.conf
+                DNS_CHANGED=1
+            fi
+        fi
         if grep -q '^cache-size=0$' /etc/dnsmasq.conf 2>/dev/null; then
             sed -i 's/^cache-size=0$/cache-size=150/' /etc/dnsmasq.conf
             DNS_CHANGED=1

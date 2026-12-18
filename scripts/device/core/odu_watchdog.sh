@@ -68,6 +68,12 @@ while true; do
     fi
     iptables -F GRE_FORWARD >/dev/null 2>&1 || true
     ip6tables -F GRE_FORWARD >/dev/null 2>&1 || true
+    iptables -D FORWARD -j GRE_FORWARD >/dev/null 2>&1 || true
+    ip6tables -D FORWARD -j GRE_FORWARD >/dev/null 2>&1 || true
+    iptables -C FORWARD -i br0 -o ccmni+ -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
+    iptables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    ip6tables -C FORWARD -i br0 -o ccmni+ -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
+    ip6tables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
     # Keep LuCI HTTP port 80 / HTTPS port 443 and Airtel 8443 split intact
     if [ -x /usr/bin/web_ports_setup.sh ]; then
