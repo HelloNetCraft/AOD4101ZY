@@ -95,6 +95,19 @@ ip6tables -F GRE_FORWARD 2>/dev/null || true
 iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 
+if [ -f /etc/firewall.user ] && ! grep -q 'GRE_FORWARD' /etc/firewall.user 2>/dev/null; then
+    cat << 'EOF' >> /etc/firewall.user
+iptables -F GRE_FORWARD 2>/dev/null || true
+ip6tables -F GRE_FORWARD 2>/dev/null || true
+iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
+ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
+iptables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+iptables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+ip6tables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+EOF
+fi
+
 if [ -x /etc/init.d/mdlogger ]; then
     /etc/init.d/mdlogger disable 2>/dev/null || true
     /etc/init.d/mdlogger stop 2>/dev/null || true
@@ -278,6 +291,19 @@ iptables -F GRE_FORWARD 2>/dev/null || true
 ip6tables -F GRE_FORWARD 2>/dev/null || true
 iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
+
+if [ -f /etc/firewall.user ] && ! grep -q 'GRE_FORWARD' /etc/firewall.user 2>/dev/null; then
+    cat << 'EOF' >> /etc/firewall.user
+iptables -F GRE_FORWARD 2>/dev/null || true
+ip6tables -F GRE_FORWARD 2>/dev/null || true
+iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
+ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
+iptables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+iptables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+ip6tables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+EOF
+fi
 
 for port in 22 23 80 443 5555 7547 8443 17171 17172; do
     add_ipt_rule_once iptables filter INPUT -i ccmni+ -p tcp --dport "$port" -j DROP

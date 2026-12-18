@@ -111,7 +111,20 @@ while true; do
         killall -HUP dnsmasq 2>/dev/null || true
     fi
     NEED_DNS_RESTART=0
+    ACT_WAN=""
+    for i in $(seq 0 20); do
+        if ip addr show dev "ccmni${i}" scope global 2>/dev/null | grep -q 'inet'; then
+            ACT_WAN="ccmni${i}"
+            break
+        fi
+    done
     if [ -f /etc/dnsmasq.conf ]; then
+        if [ -n "$ACT_WAN" ] && grep -qE '^server=.*@ccmni[0-9]+$' /etc/dnsmasq.conf 2>/dev/null; then
+            if grep -E '^server=.*@ccmni[0-9]+$' /etc/dnsmasq.conf | grep -qv "@${ACT_WAN}$"; then
+                sed -i '/^server=.*@ccmni[0-9]\+$/d' /etc/dnsmasq.conf
+                NEED_DNS_RESTART=1
+            fi
+        fi
         if grep -q '^cache-size=0$' /etc/dnsmasq.conf 2>/dev/null; then
             sed -i 's/^cache-size=0$/cache-size=150/' /etc/dnsmasq.conf
             NEED_DNS_RESTART=1
