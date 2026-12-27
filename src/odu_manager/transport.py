@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import os
@@ -36,14 +37,17 @@ class OduTransport:
         strict_host_key: bool = False,
         connect_timeout: int = 6,
         password: Optional[str] = None,
+        lan_ip: str = "192.168.0.1",
     ) -> None:
         self.ip = ip
+        self.lan_ip = lan_ip
         self.user = user
         self.port = port
         self.known_hosts_path = known_hosts_path
         self.strict_host_key = strict_host_key
         self.connect_timeout = connect_timeout
         self.password = password
+        self._use_tty_shell = False
 
     def _base_ssh_args(self, batch_mode: bool = False) -> List[str]:
         mode = "yes" if self.strict_host_key else "accept-new"
@@ -111,6 +115,63 @@ class OduTransport:
             env["ODU_ASKPASS_SECRET"] = self.password
             yield env
 
+    def _run_via_tty_shell(
+        self,
+        remote_cmd: str,
+        stdin_bytes: Optional[bytes] = None,
+        timeout: int = 30,
+        batch_mode: bool = False,
+    ) -> SSHResult:
+        """Fallback for firmwares whose login shell (/bin/cmdsh) rejects SSH exec channels."""
+        token = f"{os.getpid()}_{int(time.time() * 1000) % 1000000}"
+        start_mark = f"__ODU_S_{token}__"
+        end_mark = f"__ODU_E_{token}__"
+        cmd_body = remote_cmd.replace("\r\n", "\n")
+        if stdin_bytes is not None:
+            b64_data = base64.encodebytes(stdin_bytes).decode("ascii")
+            in_eof = f"EOF_IN_{token}"
+            run_stmt = (
+                f"cat << '{in_eof}' | openssl base64 -d | sh -c 'eval \"$1\"' _ \"$__ODU_CMD__\"\n"
+                f"{b64_data}{in_eof}\n"
+            )
+            # Simpler: pipe decoded stdin directly into subshell running cmd_body
+            script = (
+                f"printf '{start_mark}\\n'\n"
+                f"cat << '{in_eof}' | openssl base64 -d | ( {cmd_body}\n )\n"
+                f"{b64_data}{in_eof}\n"
+                f"__RC__=$?\n"
+                f"printf '\\n{end_mark}:%s\\n' \"$__RC__\"\n"
+                f"exit 0\n"
+            )
+        else:
+            script = (
+                f"printf '{start_mark}\\n'\n"
+                f"{cmd_body}\n"
+                f"__RC__=$?\n"
+                f"printf '\\n{end_mark}:%s\\n' \"$__RC__\"\n"
+                f"exit 0\n"
+            )
+
+        base_args = self._base_ssh_args(batch_mode=batch_mode)
+        ssh_cmd = [base_args[0], "-T"] + base_args[1:]
+        with self._askpass_env(batch_mode=batch_mode) as env:
+            proc = subprocess.run(
+                ssh_cmd,
+                input=script.encode("utf-8"),
+                env=env,
+                capture_output=True,
+                timeout=timeout,
+            )
+        raw_out = proc.stdout.decode("utf-8", errors="replace")
+        raw_err = proc.stderr.decode("utf-8", errors="replace")
+        if start_mark in raw_out and f"{end_mark}:" in raw_out:
+            body = raw_out.split(start_mark, 1)[1].lstrip("\r\n")
+            before_end, _, after_end = body.rpartition(f"{end_mark}:")
+            rc_str = after_end.splitlines()[0].strip() if after_end.strip() else "0"
+            rc = int(rc_str) if rc_str.isdigit() else proc.returncode
+            return SSHResult(rc, before_end.rstrip("\n") + ("\n" if before_end else ""), raw_err)
+        return SSHResult(proc.returncode, raw_out, raw_err)
+
     def run(
         self,
         remote_cmd: str,
@@ -119,6 +180,10 @@ class OduTransport:
         retries: int = 1,
         batch_mode: bool = False,
     ) -> SSHResult:
+        if self._use_tty_shell:
+            return self._run_via_tty_shell(
+                remote_cmd, stdin_bytes=stdin_bytes, timeout=timeout, batch_mode=batch_mode
+            )
         cmd = self._base_ssh_args(batch_mode=batch_mode) + [remote_cmd]
         last_exc: Optional[Exception] = None
         for attempt in range(retries + 1):
@@ -136,6 +201,11 @@ class OduTransport:
                     proc.stdout.decode("utf-8", errors="replace"),
                     proc.stderr.decode("utf-8", errors="replace"),
                 )
+                if res.returncode == 255 and "exec request failed on channel 0" in res.stderr.lower():
+                    self._use_tty_shell = True
+                    return self._run_via_tty_shell(
+                        remote_cmd, stdin_bytes=stdin_bytes, timeout=timeout, batch_mode=batch_mode
+                    )
                 if res.returncode == 255 and attempt < retries:
                     time.sleep(2.0)
                     continue
@@ -148,10 +218,22 @@ class OduTransport:
         raise TimeoutError(f"SSH command timed out after {timeout}s: {last_exc}")
 
     def run_bytes(self, remote_cmd: str, timeout: int = 60) -> Tuple[int, bytes, str]:
-        cmd = self._base_ssh_args() + [remote_cmd]
-        with self._askpass_env() as env:
-            proc = subprocess.run(cmd, env=env, capture_output=True, timeout=timeout)
-        return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", errors="replace")
+        if not self._use_tty_shell:
+            cmd = self._base_ssh_args() + [remote_cmd]
+            with self._askpass_env() as env:
+                proc = subprocess.run(cmd, env=env, capture_output=True, timeout=timeout)
+            err_txt = proc.stderr.decode("utf-8", errors="replace")
+            if not (proc.returncode == 255 and "exec request failed on channel 0" in err_txt.lower()):
+                return proc.returncode, proc.stdout, err_txt
+            self._use_tty_shell = True
+
+        res = self._run_via_tty_shell(f"({remote_cmd}) | openssl base64", timeout=timeout)
+        if res.returncode != 0:
+            return res.returncode, b"", res.stderr
+        try:
+            return 0, base64.b64decode(res.stdout.encode("ascii")), res.stderr
+        except Exception as exc:
+            return 1, b"", f"base64 decode failed: {exc}"
 
     def upload_file(
         self,
@@ -190,6 +272,17 @@ class OduTransport:
 
     def http_probe(self, path: str, https: bool = False, timeout: float = 4.0) -> Tuple[Optional[int], str]:
         scheme = "https" if https else "http"
+        if self.ip != self.lan_ip and self.ip not in ("127.0.0.1", "localhost"):
+            kflag = "-k " if https else ""
+            res = self.run(
+                f"curl -s {kflag}--max-time {int(max(2, timeout))} -w '\\n__HTTP_CODE:%{{http_code}}' '{scheme}://{self.lan_ip}{path}'",
+                timeout=int(max(6, timeout + 4)),
+            )
+            if res.returncode == 0 and "__HTTP_CODE:" in res.stdout:
+                body, _, code_line = res.stdout.rpartition("__HTTP_CODE:")
+                code_str = code_line.strip().splitlines()[0] if code_line.strip() else "0"
+                if code_str.isdigit() and int(code_str) > 0:
+                    return int(code_str), body[:1024]
         url = f"{scheme}://{self.ip}{path}"
         ctx = None
         if https:

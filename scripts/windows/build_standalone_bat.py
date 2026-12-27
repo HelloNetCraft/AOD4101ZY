@@ -145,14 +145,120 @@ function New-TempAskpass([string]$Secret) {
     return @{ Dir = $td; Cmd = $cmdFile }
 }
 
+$script:UseTtyShell = $false
+$script:UseDataOpenwrt = $false
+
+function Invoke-OduSshTty {
+    param(
+        [string]$RemoteCmd,
+        [byte[]]$StdinBytes = $null,
+        [int]$TimeoutSec = 30,
+        [switch]$BatchMode,
+        [switch]$RawBytes
+    )
+    $sshExe = (Get-Command ssh -ErrorAction Stop).Source
+    New-Item -ItemType Directory -Path (Split-Path $KnownHosts) -Force | Out-Null
+    $argsList = @(
+        "-T",
+        "-p", "$SshPort",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=6",
+        "-o", "ServerAliveInterval=20",
+        "-o", "ServerAliveCountMax=6",
+        "-o", "TCPKeepAlive=yes",
+        "-o", "UserKnownHostsFile=$KnownHosts"
+    )
+    if ($BatchMode) {
+        $argsList += @("-o", "BatchMode=yes")
+    } elseif ($script:ActivePassword) {
+        $argsList += @("-o", "NumberOfPasswordPrompts=1", "-o", "PubkeyAuthentication=no")
+    }
+    $argsList += "$User@$Ip"
+
+    $tok = "{0}_{1}" -f $PID, ([DateTime]::UtcNow.Ticks % 1000000)
+    $sMark = "__ODU_S_${tok}__"
+    $eMark = "__ODU_E_${tok}__"
+    $cmdBody = ($RemoteCmd -replace "`r`n", "`n")
+    if ($RawBytes) {
+        $cmdBody = "( $cmdBody ) | (command -v base64 >/dev/null 2>&1 && base64 || openssl base64)"
+    }
+    if ($null -ne $StdinBytes -and $StdinBytes.Length -gt 0) {
+        $b64 = [Convert]::ToBase64String($StdinBytes, [Base64FormattingOptions]::InsertLineBreaks) -replace "`r`n", "`n"
+        $eof = "EOF_IN_$tok"
+        $scriptTxt = "printf '$sMark\n'`ncat << '$eof' | (command -v base64 >/dev/null 2>&1 && base64 -d || openssl base64 -d) | ( $cmdBody`n )`n$b64`n$eof`n__RC__=`$?`nprintf '\n${eMark}:%s\n' `"`$__RC__`"`nexit 0`n"
+    } else {
+        $scriptTxt = "printf '$sMark\n'`n$cmdBody`n__RC__=`$?`nprintf '\n${eMark}:%s\n' `"`$__RC__`"`nexit 0`n"
+    }
+    $scriptBytes = [System.Text.Encoding]::UTF8.GetBytes(($scriptTxt -replace "`r`n", "`n"))
+
+    $ap = $null
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $sshExe
+        $psi.Arguments = ($argsList | ForEach-Object {
+            if ($_ -match '[\s"`\\$]' -or $_ -eq "") {
+                $q = [regex]::Replace($_, '(\\*)"', '$1$1\"')
+                $q = [regex]::Replace($q, '(\\*)$', '$1$1')
+                '"' + $q + '"'
+            } else { $_ }
+        }) -join " "
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        if (-not $BatchMode -and $script:ActivePassword) {
+            $ap = New-TempAskpass $script:ActivePassword
+            $psi.EnvironmentVariables["SSH_ASKPASS"] = $ap.Cmd
+            $psi.EnvironmentVariables["SSH_ASKPASS_REQUIRE"] = "force"
+            if (-not $psi.EnvironmentVariables["DISPLAY"]) { $psi.EnvironmentVariables["DISPLAY"] = "1" }
+        }
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+        $proc.StandardInput.BaseStream.Write($scriptBytes, 0, $scriptBytes.Length)
+        $proc.StandardInput.BaseStream.Flush()
+        $proc.StandardInput.BaseStream.Close()
+        $tOut = $proc.StandardOutput.ReadToEndAsync()
+        $tErr = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+            try { $proc.Kill() } catch {}
+            throw "SSH command timed out after ${TimeoutSec}s"
+        }
+        $proc.WaitForExit()
+        $rawOut = $tOut.Result
+        $rawErr = $tErr.Result
+        $rc = $proc.ExitCode
+        $body = $rawOut
+        $sIdx = $rawOut.IndexOf($sMark)
+        $eIdx = $rawOut.LastIndexOf("${eMark}:")
+        if ($sIdx -ge 0 -and $eIdx -gt $sIdx) {
+            $body = $rawOut.Substring($sIdx + $sMark.Length, $eIdx - ($sIdx + $sMark.Length)).TrimStart("`r", "`n")
+            $tail = $rawOut.Substring($eIdx + $eMark.Length + 1).Trim()
+            $rcLine = ($tail -split "`r?`n")[0].Trim()
+            [void][int]::TryParse($rcLine, [ref]$rc)
+        }
+        $outB = if ($RawBytes -and $rc -eq 0) { [Convert]::FromBase64String(($body -replace '\s+', '')) } else { [System.Text.Encoding]::UTF8.GetBytes($body) }
+        return @{ Code = $rc; Bytes = $outB; Stdout = $body; Stderr = $rawErr }
+    } finally {
+        if ($ap -and (Test-Path $ap.Dir)) {
+            Remove-Item -LiteralPath $ap.Dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Invoke-OduSsh {
     param(
         [string]$RemoteCmd,
         [byte[]]$StdinBytes = $null,
         [int]$TimeoutSec = 30,
         [int]$Retries = 1,
-        [switch]$BatchMode
+        [switch]$BatchMode,
+        [switch]$RawBytes
     )
+    if ($script:UseTtyShell) {
+        return Invoke-OduSshTty -RemoteCmd $RemoteCmd -StdinBytes $StdinBytes -TimeoutSec $TimeoutSec -BatchMode:$BatchMode -RawBytes:$RawBytes
+    }
     $sshExe = (Get-Command ssh -ErrorAction Stop).Source
     New-Item -ItemType Directory -Path (Split-Path $KnownHosts) -Force | Out-Null
     $argsList = @(
@@ -223,6 +329,10 @@ function Invoke-OduSsh {
             $outBytes = $msOut.ToArray()
             $rc = $proc.ExitCode
 
+            if ($rc -eq 255 -and $errText -match 'exec request failed on channel 0') {
+                $script:UseTtyShell = $true
+                return Invoke-OduSshTty -RemoteCmd $RemoteCmd -StdinBytes $StdinBytes -TimeoutSec $TimeoutSec -BatchMode:$BatchMode -RawBytes:$RawBytes
+            }
             if ($rc -eq 255 -and $attempt -lt $Retries) {
                 Start-Sleep -Seconds 2
                 continue
@@ -241,29 +351,180 @@ function Invoke-OduSsh {
     }
 }
 
+function Decode-ChunkedBody([byte[]]$RawBytes) {
+    $ms = New-Object System.IO.MemoryStream
+    $pos = 0
+    while ($pos -lt $RawBytes.Length) {
+        $lineEnd = -1
+        for ($i = $pos; $i -lt $RawBytes.Length - 1; $i++) {
+            if ($RawBytes[$i] -eq 13 -and $RawBytes[$i + 1] -eq 10) { $lineEnd = $i; break }
+        }
+        if ($lineEnd -lt 0) { break }
+        $szHex = ([System.Text.Encoding]::ASCII.GetString($RawBytes, $pos, $lineEnd - $pos) -split ';')[0].Trim()
+        $chunkLen = 0
+        try { $chunkLen = [Convert]::ToInt32($szHex, 16) } catch { break }
+        $pos = $lineEnd + 2
+        if ($chunkLen -eq 0) { break }
+        $take = [Math]::Min($chunkLen, $RawBytes.Length - $pos)
+        $ms.Write($RawBytes, $pos, $take)
+        $pos += $take + 2
+    }
+    return $ms.ToArray()
+}
+
 function Invoke-WebHttp([string]$Method, [string]$Url, [System.Net.CookieContainer]$Cookies, [string]$Referer, [string]$Body = "", [string]$ContentType = "", [switch]$Ajax) {
-    $req = [System.Net.HttpWebRequest]::Create($Url)
-    $req.Method = $Method
-    $req.Timeout = 10000
-    $req.CookieContainer = $Cookies
-    $req.UserAgent = "Mozilla/5.0"
-    if ($Referer) { $req.Referer = $Referer }
-    if ($Ajax) { $req.Headers.Add("X-Requested-With", "XMLHttpRequest") }
-    if ($Method -eq "POST") {
-        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
-        $req.ContentType = if ($ContentType) { $ContentType } else { "application/x-www-form-urlencoded; charset=UTF-8" }
-        $req.ContentLength = $bytes.Length
-        $stream = $req.GetRequestStream()
-        $stream.Write($bytes, 0, $bytes.Length)
-        $stream.Close()
-    }
-    $resp = $req.GetResponse()
+    # Tolerant raw HTTP/1.1 client avoids .NET HttpWebRequest strict header parser crashes on Zyxel mini_httpd CGI headers
+    $uri = [Uri]$Url
+    $useTls = ($uri.Scheme -eq "https")
+    $port = if ($uri.Port -gt 0) { $uri.Port } elseif ($useTls) { 443 } else { 80 }
+    $tcp = New-Object System.Net.Sockets.TcpClient
     try {
-        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
-        return @{ Status = [int]$resp.StatusCode; Body = $sr.ReadToEnd() }
+        $ar = $tcp.BeginConnect($uri.Host, $port, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne(10000, $false)) { throw "HTTP connect timeout to $Url" }
+        $tcp.EndConnect($ar) | Out-Null
+        $tcp.ReceiveTimeout = 10000
+        $tcp.SendTimeout = 10000
+        $stream = $tcp.GetStream()
+        if ($useTls) {
+            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 -bor [System.Net.SecurityProtocolType]::Tls11 -bor [System.Net.SecurityProtocolType]::Tls
+            $ssl = New-Object System.Net.Security.SslStream($stream, $false, ({ $true }))
+            $ssl.AuthenticateAsClient($uri.Host)
+            $stream = $ssl
+        }
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append("$Method $($uri.PathAndQuery) HTTP/1.1`r`n")
+        [void]$sb.Append("Host: $($uri.Authority)`r`n")
+        [void]$sb.Append("User-Agent: Mozilla/5.0`r`n")
+        [void]$sb.Append("Connection: close`r`n")
+        if ($Referer) { [void]$sb.Append("Referer: $Referer`r`n") }
+        if ($Ajax) { [void]$sb.Append("X-Requested-With: XMLHttpRequest`r`n") }
+        if ($null -ne $Cookies) {
+            $ch = $Cookies.GetCookieHeader($uri)
+            if ($ch) { [void]$sb.Append("Cookie: $ch`r`n") }
+        }
+        $bodyBytes = if ($Method -eq "POST") { [System.Text.Encoding]::UTF8.GetBytes($Body) } else { @() }
+        if ($Method -eq "POST") {
+            $ct = if ($ContentType) { $ContentType } else { "application/x-www-form-urlencoded; charset=UTF-8" }
+            [void]$sb.Append("Content-Type: $ct`r`n")
+            [void]$sb.Append("Content-Length: $($bodyBytes.Length)`r`n")
+        }
+        [void]$sb.Append("`r`n")
+        $hdrBytes = [System.Text.Encoding]::ASCII.GetBytes($sb.ToString())
+        $stream.Write($hdrBytes, 0, $hdrBytes.Length)
+        if ($bodyBytes.Length -gt 0) { $stream.Write($bodyBytes, 0, $bodyBytes.Length) }
+        $stream.Flush()
+
+        $ms = New-Object System.IO.MemoryStream
+        $buf = New-Object byte[] 8192
+        $hdrEnd = -1
+        $sepLen = 4
+        $contentLen = -1
+        $isChunked = $false
+        while ($true) {
+            try {
+                $n = $stream.Read($buf, 0, $buf.Length)
+            } catch [System.IO.IOException] {
+                if ($ms.Length -gt 0) { break }
+                throw
+            }
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+            $cur = $ms.GetBuffer()
+            $curLen = [int]$ms.Length
+            if ($hdrEnd -lt 0 -and $curLen -ge 4) {
+                for ($i = 0; $i -le $curLen - 4; $i++) {
+                    if ($cur[$i] -eq 13 -and $cur[$i+1] -eq 10 -and $cur[$i+2] -eq 13 -and $cur[$i+3] -eq 10) {
+                        $hdrEnd = $i; $sepLen = 4; break
+                    }
+                }
+                if ($hdrEnd -lt 0 -and $curLen -ge 2) {
+                    for ($i = 0; $i -le $curLen - 2; $i++) {
+                        if ($cur[$i] -eq 10 -and $cur[$i+1] -eq 10) {
+                            $hdrEnd = $i; $sepLen = 2; break
+                        }
+                    }
+                }
+                if ($hdrEnd -ge 0) {
+                    $preHdr = [System.Text.Encoding]::ASCII.GetString($cur, 0, $hdrEnd)
+                    if ($preHdr -match '(?im)^transfer-encoding:\s*[^\r\n]*chunked') {
+                        $isChunked = $true
+                    } elseif ($preHdr -match '(?im)^content-length:\s*(\d+)') {
+                        $contentLen = [int]$matches[1]
+                    }
+                }
+            }
+            if ($hdrEnd -ge 0) {
+                $bodyHave = $curLen - ($hdrEnd + $sepLen)
+                if (-not $isChunked -and $contentLen -ge 0 -and $bodyHave -ge $contentLen) { break }
+                if ($isChunked -and $curLen -ge 5) {
+                    $tail = [System.Text.Encoding]::ASCII.GetString($cur, [Math]::Max($hdrEnd + $sepLen, $curLen - 7), [Math]::Min(7, $bodyHave))
+                    if ($tail -match '(?:^|\r?\n)0\r?\n\r?\n$') { break }
+                }
+            }
+        }
+        $all = $ms.ToArray()
+        $sepIdx = $hdrEnd
+        if ($sepIdx -lt 0) {
+            return @{ Status = 0; Body = [System.Text.Encoding]::UTF8.GetString($all); Headers = @{} }
+        }
+        $hdrText = [System.Text.Encoding]::ASCII.GetString($all, 0, $sepIdx)
+        $bodyLen = $all.Length - ($sepIdx + $sepLen)
+        if (-not $isChunked -and $contentLen -ge 0 -and $bodyLen -gt $contentLen) { $bodyLen = $contentLen }
+        $bodyRaw = New-Object byte[] ([Math]::Max(0, $bodyLen))
+        if ($bodyRaw.Length -gt 0) { [Array]::Copy($all, $sepIdx + $sepLen, $bodyRaw, 0, $bodyRaw.Length) }
+
+        $hdrLines = $hdrText -split "`r?`n"
+        $statusCode = 0
+        if ($hdrLines.Count -gt 0 -and $hdrLines[0] -match '^HTTP/\S+\s+(\d{3})') {
+            $statusCode = [int]$matches[1]
+        }
+        $hdrMap = @{}
+        for ($k = 1; $k -lt $hdrLines.Count; $k++) {
+            $ln = $hdrLines[$k]
+            $col = $ln.IndexOf(":")
+            if ($col -le 0) { continue }
+            $hn = $ln.Substring(0, $col).Trim().ToLowerInvariant()
+            $hv = $ln.Substring($col + 1).Trim()
+            if ($hn -eq "set-cookie" -and $null -ne $Cookies) {
+                try {
+                    $Cookies.SetCookies($uri, $hv)
+                } catch {
+                    try {
+                        $rootUri = [Uri]"$($uri.Scheme)://$($uri.Authority)/"
+                        $Cookies.SetCookies($rootUri, ($hv -split ';')[0].Trim())
+                    } catch {}
+                }
+            }
+            $hdrMap[$hn] = $hv
+        }
+        if ($hdrMap["transfer-encoding"] -match 'chunked') {
+            $bodyRaw = Decode-ChunkedBody $bodyRaw
+        }
+        return @{ Status = $statusCode; Body = [System.Text.Encoding]::UTF8.GetString($bodyRaw); Headers = $hdrMap }
     } finally {
-        $resp.Close()
+        $tcp.Close()
     }
+}
+
+function Invoke-WebHttpFollow([string]$Method, [string]$Url, [System.Net.CookieContainer]$Cookies, [string]$Referer, [string]$Body = "", [string]$ContentType = "", [switch]$Ajax) {
+    $curUrl = $Url
+    $curMethod = $Method
+    $curBody = $Body
+    for ($hop = 0; $hop -lt 4; $hop++) {
+        $resp = Invoke-WebHttp $curMethod $curUrl $Cookies $Referer $curBody $ContentType -Ajax:$Ajax
+        if ($resp.Status -in @(301, 302, 303, 307, 308) -and $resp.Headers["location"]) {
+            $baseUri = [Uri]$curUrl
+            $nextUri = New-Object System.Uri($baseUri, $resp.Headers["location"])
+            $curUrl = $nextUri.AbsoluteUri
+            if ($resp.Status -in @(301, 302, 303) -and $curMethod -eq "POST") {
+                $curMethod = "GET"
+                $curBody = ""
+            }
+            continue
+        }
+        return $resp
+    }
+    return $resp
 }
 
 function Enable-LanSshViaWebUi([string]$Scheme) {
@@ -271,7 +532,7 @@ function Enable-LanSshViaWebUi([string]$Scheme) {
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     $base = "$Scheme`://$Ip/cgi-bin"
     $cj = New-Object System.Net.CookieContainer
-    $loginPage = Invoke-WebHttp "GET" "$base/login.cgi" $cj "$base/login.cgi"
+    $loginPage = Invoke-WebHttpFollow "GET" "$base/login.cgi" $cj "$base/login.cgi"
     $mSid = [regex]::Match($loginPage.Body, 'id="id_SID_Reference"[^>]*value="([^"]+)"')
     if (-not $mSid.Success) { throw "Could not locate login SID on $base/login.cgi" }
     $sid = $mSid.Groups[1].Value
@@ -279,15 +540,15 @@ function Enable-LanSshViaWebUi([string]$Scheme) {
     $md5 = [System.Security.Cryptography.MD5]::Create()
     $pwHash = ($md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("$script:ActivePassword`:$sid")) | ForEach-Object { $_.ToString("x2") }) -join ""
     $postParams = "submitValue=2&LoginAccountValue=$([uri]::EscapeDataString($User))&LoginPasswordValue=$pwHash&LoginSidValue=$([uri]::EscapeDataString($sid))&AURL=login.cgi"
-    $postResp = Invoke-WebHttp "POST" "$base/login.cgi" $cj "$base/login.cgi" $postParams "" -Ajax
+    $postResp = Invoke-WebHttpFollow "POST" "$base/login.cgi" $cj "$base/login.cgi" $postParams "" -Ajax
 
-    $cookieHeader = $cj.GetCookieHeader([Uri]"$Scheme`://$Ip/")
+    $cookieHeader = $cj.GetCookieHeader([Uri]"$base/RemMagSSH.cgi")
     if ($cookieHeader -notmatch 'COOKIE_SESSION_KEY=') {
         if ($postResp.Body -match 'id="id_Auth_Error"[^>]*value="ON"') { throw "WebUI login locked out temporarily." }
         throw "WebUI authentication failed (incorrect password or active session elsewhere)."
     }
 
-    $sshPage = Invoke-WebHttp "GET" "$base/RemMagSSH.cgi" $cj "$base/RemMagSSH.cgi"
+    $sshPage = Invoke-WebHttpFollow "GET" "$base/RemMagSSH.cgi" $cj "$base/RemMagSSH.cgi"
     $formM = [regex]::Match($sshPage.Body, '(?is)<form[^>]+name=["'']?RemMagSSH["'']?[^>]*>(.*?)</form>')
     if (-not $formM.Success) { throw "RemMagSSH form not found on $base/RemMagSSH.cgi" }
     $formHtml = $formM.Groups[1].Value
@@ -323,30 +584,9 @@ function Enable-LanSshViaWebUi([string]$Scheme) {
 
 function Invoke-HttpProbe([string]$Path, [bool]$UseHttps = $false) {
     try {
-        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 -bor [System.Net.SecurityProtocolType]::Tls11 -bor [System.Net.SecurityProtocolType]::Tls
-        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
         $scheme = if ($UseHttps) { "https" } else { "http" }
-        $req = [System.Net.HttpWebRequest]::Create("$scheme`://$Ip$Path")
-        $req.Timeout = 5000
-        $req.AllowAutoRedirect = $false
-        try {
-            $r = $req.GetResponse()
-            $sr = New-Object System.IO.StreamReader($r.GetResponseStream())
-            $txt = $sr.ReadToEnd()
-            $code = [int]$r.StatusCode
-            $r.Close()
-            return @{ Code = $code; Body = $txt }
-        } catch [System.Net.WebException] {
-            if ($_.Exception.Response) {
-                $hr = [System.Net.HttpWebResponse]$_.Exception.Response
-                $sr = New-Object System.IO.StreamReader($hr.GetResponseStream())
-                $txt = $sr.ReadToEnd()
-                $code = [int]$hr.StatusCode
-                $hr.Close()
-                return @{ Code = $code; Body = $txt }
-            }
-            return @{ Code = 0; Body = "" }
-        }
+        $r = Invoke-WebHttp "GET" "$scheme`://$Ip$Path" $null ""
+        return @{ Code = $r.Status; Body = $r.Body }
     } catch {
         return @{ Code = 0; Body = "" }
     }
@@ -460,7 +700,71 @@ function Install-LuciViaPcRelay {
     $orderBytes = [System.Text.Encoding]::UTF8.GetBytes((($fileOrder -join "`n") + "`n"))
     [void](Invoke-OduSsh "cat > /tmp/.odu_ipks/order.txt" -StdinBytes $orderBytes -TimeoutSec 10 -Retries 1)
 
-    $instCmd = @'
+    $instCmd = if ($script:UseDataOpenwrt) {
+@'
+: > /tmp/.odu_opkg.log
+mkdir -p /data/openwrt /data/odu_sms
+chmod 700 /data/odu_sms
+ln -sfn /data/odu_sms /etc/odu_sms
+for f in $(cat /tmp/.odu_ipks/order.txt); do
+    [ -f "/tmp/.odu_ipks/$f" ] || continue
+    mkdir -p /tmp/.odu_ext
+    tar -xzOf "/tmp/.odu_ipks/$f" ./data.tar.gz 2>>/tmp/.odu_opkg.log | tar -xzf - -C /tmp/.odu_ext 2>>/tmp/.odu_opkg.log || true
+    [ -d /tmp/.odu_ext/etc ] && cp -af /tmp/.odu_ext/etc/. /etc/ 2>/dev/null || true
+    rm -rf /tmp/.odu_ext/etc
+    cp -af /tmp/.odu_ext/. /data/openwrt/ 2>/dev/null || true
+    rm -rf /tmp/.odu_ext
+done
+cat << 'EOF_OPENWRT_INIT' > /etc/init.d/odu-openwrt
+#!/bin/sh /etc/rc.common
+START=11
+STOP=90
+link_tree() {
+    for d in /data/openwrt/usr/lib/lua /data/openwrt/usr/share/luci /data/openwrt/usr/share/libiwinfo /data/openwrt/usr/libexec/rpcd /data/openwrt/www/luci-static; do
+        dst="/${d#/data/openwrt/}"
+        if [ -e "$d" ] && [ ! -e "$dst" ]; then
+            mkdir -p "$(dirname "$dst")"
+            ln -sfn "$d" "$dst"
+        fi
+    done
+    for src_dir in /data/openwrt/lib /data/openwrt/sbin /data/openwrt/usr/bin /data/openwrt/usr/sbin /data/openwrt/usr/lib /data/openwrt/usr/lib/rpcd /data/openwrt/usr/libexec /data/openwrt/usr/share/rpcd/acl.d /data/openwrt/usr/share/acl.d /data/openwrt/www /data/openwrt/www/cgi-bin; do
+        [ -d "$src_dir" ] || continue
+        dst_dir="/${src_dir#/data/openwrt/}"
+        mkdir -p "$dst_dir"
+        for f in "$src_dir"/*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            base=$(basename "$f")
+            [ -d "$f" ] && [ ! -L "$f" ] && continue
+            if [ ! -e "$dst_dir/$base" ] || [ -L "$dst_dir/$base" ]; then
+                ln -sfn "$f" "$dst_dir/$base"
+            fi
+        done
+    done
+    mkdir -p /data/odu_sms
+    chmod 700 /data/odu_sms
+    [ ! -e /etc/odu_sms ] || [ -L /etc/odu_sms ] && ln -sfn /data/odu_sms /etc/odu_sms
+}
+start() {
+    link_tree
+    mkdir -p /tmp/luci-modulecache
+}
+EOF_OPENWRT_INIT
+chmod 755 /etc/init.d/odu-openwrt
+/etc/init.d/odu-openwrt enable
+/etc/init.d/odu-openwrt start
+for d in /etc/uci-defaults/00_uhttpd_ubus /etc/uci-defaults/30_luci-* /etc/uci-defaults/50_luci-*; do
+    [ -e "$d" ] && /bin/sh "$d" >/dev/null 2>&1 && rm -f "$d" || true
+done
+rm -rf /tmp/.odu_ipks
+if [ -x /usr/sbin/uhttpd ] && [ -f /usr/lib/uhttpd_ubus.so ] && [ -f /www/luci-static/bootstrap/cascade.css ]; then
+    echo LUCI_STACK_OK
+else
+    echo LUCI_STACK_PARTIAL
+    tail -n 20 /tmp/.odu_opkg.log 2>/dev/null || true
+fi
+'@ -replace "`r`n", "`n"
+    } else {
+@'
 : > /tmp/.odu_opkg.log
 for f in $(cat /tmp/.odu_ipks/order.txt); do
     [ -f "/tmp/.odu_ipks/$f" ] || continue
@@ -482,6 +786,7 @@ else
     tail -n 20 /tmp/.odu_opkg.log 2>/dev/null || true
 fi
 '@ -replace "`r`n", "`n"
+    }
     $instRes = Invoke-OduSsh $instCmd -TimeoutSec 90 -Retries 1
     Write-Host ("      " + ($instRes.Stdout.Trim() -replace "`r?`n", "`n      "))
 }
@@ -534,10 +839,24 @@ function Invoke-StandaloneMain {
             Write-Host "[DRY-RUN] Would unlock LAN SSH via RemMagSSH.cgi."
         } else {
             Write-Host "Unlocking LAN SSH via stock WebUI (RemMagSSH.cgi)..."
-            try {
-                Enable-LanSshViaWebUi "http"
-            } catch {
-                Enable-LanSshViaWebUi "https"
+            $schemes = New-Object System.Collections.Generic.List[string]
+            if (Test-TcpPort $Ip 80 1500) { [void]$schemes.Add("http") }
+            if (Test-TcpPort $Ip 443 1500) { [void]$schemes.Add("https") }
+            if ($schemes.Count -eq 0) { $schemes.Add("http"); $schemes.Add("https") }
+            $webOk = $false
+            $lastWebErr = ""
+            foreach ($sch in $schemes) {
+                try {
+                    Enable-LanSshViaWebUi $sch
+                    $webOk = $true
+                    break
+                } catch {
+                    $lastWebErr = $_.Exception.Message
+                }
+            }
+            if (-not $webOk) {
+                Write-Host "[ERROR] WebUI LAN SSH unlock failed: $lastWebErr" -ForegroundColor Red
+                return 4
             }
             for ($i = 0; $i -lt 5; $i++) {
                 if (Test-TcpPort $Ip $SshPort) { $sshOpen = $true; break }
@@ -627,7 +946,7 @@ echo "HAS_UHTTPD=$([ -x /usr/sbin/uhttpd ] && echo 1 || echo 0)"
         return 1
     }
     $remoteArch = $mArch.Groups[1].Value
-    $dl = Invoke-OduSsh "cat '$remoteArch' && rm -rf '$remoteArch' /tmp/odu_bkp_stage" -TimeoutSec 60 -Retries 1
+    $dl = Invoke-OduSsh "cat '$remoteArch' && rm -rf '$remoteArch' /tmp/odu_bkp_stage" -TimeoutSec 60 -Retries 1 -RawBytes
     if ($dl.Code -ne 0 -or $dl.Bytes.Length -lt 200 -or $dl.Bytes[0] -ne 0x1F -or $dl.Bytes[1] -ne 0x8B) {
         Write-Host "[ERROR] Backup download or gzip header validation failed." -ForegroundColor Red
         return 1
@@ -647,10 +966,17 @@ echo "HAS_UHTTPD=$([ -x /usr/sbin/uhttpd ] && echo 1 || echo 0)"
     Write-Host "  Backup verified: $localArch ($($dl.Bytes.Length) bytes, SHA256: $sha)"
 
     Write-Host "`n[Step 5/6] Deploying OpenWrt scripts, Physical SIM config, LuCI & SMS Gateway..."
-    $dfRes = Invoke-OduSsh "df -Pk /overlay | awk 'NR==2{print `$4}'" -TimeoutSec 10 -Retries 1
-    $freeKb = 0
-    [void][int]::TryParse($dfRes.Stdout.Trim(), [ref]$freeKb)
-    if ($freeKb -lt 1024) {
+    $dfRes = Invoke-OduSsh "echo OVL=`$(df -Pk /overlay | awk 'NR==2{print `$4}'); echo DATA=`$(df -Pk /data 2>/dev/null | awk 'NR==2{print `$4}'); echo TMPFS=`$(mount | grep -c 'tmpfs on /tmp/root' || true)" -TimeoutSec 10 -Retries 1
+    $freeKb = 0; $dataKb = 0; $isTmpRoot = $false
+    foreach ($ln in ($dfRes.Stdout -split "`r?`n")) {
+        if ($ln -match '^OVL=(\d+)') { $freeKb = [int]$matches[1] }
+        elseif ($ln -match '^DATA=(\d+)') { $dataKb = [int]$matches[1] }
+        elseif ($ln -match '^TMPFS=([1-9]\d*)') { $isTmpRoot = $true }
+    }
+    if ($isTmpRoot -and $dataKb -gt 51200) {
+        $script:UseDataOpenwrt = $true
+        Write-Host "  [~] Detected 5MB RAM /tmp/root overlay + /data ext4 ($dataKb KB free); using /data/openwrt + 1restore persistence."
+    } elseif ($freeKb -lt 1024) {
         Write-Host "[ERROR] Insufficient /overlay space ($freeKb KB < 1024 KB)." -ForegroundColor Red
         return 4
     }
@@ -806,6 +1132,25 @@ UHEOF
         /etc/init.d/odu-smsd enable </dev/null >/dev/null 2>&1 || true
         /etc/init.d/odu-smsd restart </dev/null >/dev/null 2>&1 || /etc/init.d/odu-smsd start </dev/null >/dev/null 2>&1 || true
     fi
+fi
+
+# Persist configuration across reboots on firmware builds using /etc/init.d/1restore + tmpfs /tmp/root
+if [ -x /etc/init.d/1restore ] && mount | grep -q 'tmpfs on /tmp/root'; then
+    PFILES=""
+    for pf in \
+        etc/config/uhttpd etc/config/luci etc/config/ucitrack etc/config/rpcd etc/config/dhcp \
+        etc/uhttpd.crt etc/uhttpd.key etc/mini_httpd1.conf etc/mini_httpd2.conf \
+        etc/shadow etc/universal_cpe.conf etc/odu_sms etc/firewall.user \
+        etc/init.d/uhttpd etc/init.d/ucitrack etc/init.d/odu-openwrt etc/init.d/odu-smsd etc/init.d/universal-cpe \
+        usr/bin/set_led.sh usr/bin/verify_odu.sh usr/bin/web_ports_setup.sh usr/bin/signal \
+        usr/bin/universal_cpe_unlock.sh usr/bin/odu_watchdog.sh usr/bin/clat_hotplug.sh \
+        usr/bin/modem_reconnect.sh usr/bin/update_cellular_status.sh usr/bin/mstc_switch_inspect.sh; do
+        [ -e "/$pf" ] && PFILES="$PFILES $pf"
+    done
+    for pf in /etc/rc.d/S*odu* /etc/rc.d/S*uhttpd* /etc/rc.d/S*universal-cpe*; do
+        [ -e "$pf" ] && PFILES="$PFILES ${pf#/}"
+    done
+    [ -n "$PFILES" ] && tar -czf /data/custom_backup.tgz.tmp -C / $PFILES && mv /data/custom_backup.tgz.tmp /data/custom_backup.tgz
 fi
 
 printf 'DONE:%s\n' "$RC" > /tmp/.odu_deploy.done.tmp && mv /tmp/.odu_deploy.done.tmp /tmp/.odu_deploy.done

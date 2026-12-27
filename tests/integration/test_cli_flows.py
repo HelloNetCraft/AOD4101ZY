@@ -1,9 +1,12 @@
 """Integration tests (mock transport + JSON asset checks) for odu.py CLI flows."""
 
 import http.server
+import hashlib
 import io
 import json
 import pathlib
+import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -369,6 +372,205 @@ class TestCliIntegration(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_transport_cmdsh_exec_fallback_to_ssh_t(self) -> None:
+        tr = OduTransport(ip="tunnel.example.invalid", port=37779, lan_ip="192.168.0.1", connect_timeout=1)
+        calls = []
+
+        def fake_subproc(cmd, **kwargs):
+            calls.append(cmd)
+            if "-T" not in cmd:
+                return subprocess.CompletedProcess(cmd, 255, b"", b"exec request failed on channel 0\r\n")
+            stdin_txt = kwargs["input"].decode("utf-8")
+            s_tok = [ln.split("'")[1] for ln in stdin_txt.splitlines() if ln.startswith("printf '__ODU_S_")][0]
+            e_tok = s_tok.replace("_S_", "_E_")
+            out = f"Banner\n{s_tok}\nHELLO_OK\n\n{e_tok}:0\n".encode("utf-8")
+            return subprocess.CompletedProcess(cmd, 0, out, b"")
+
+        with patch("odu_manager.transport.subprocess.run", side_effect=fake_subproc):
+            res = tr.run("echo HELLO_OK", timeout=5, retries=0)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("HELLO_OK", res.stdout)
+        self.assertTrue(tr._use_tty_shell)
+        self.assertTrue(any("-T" in c for c in calls))
+
+    def test_standalone_bat_powershell_ast_and_malformed_http_and_ssh_tty_fallback(self) -> None:
+        ps_exe = shutil.which("powershell.exe") or shutil.which("powershell")
+        if not ps_exe:
+            self.skipTest("Windows PowerShell not available in this environment")
+
+        bat_text = (ROOT / "airtel_AOD4101ZY_standalone.bat").read_text(encoding="utf-8")
+        marker = "# ===POWERSHELL_PAYLOAD_BEGIN==="
+        self.assertIn(marker, bat_text)
+        ps_code = bat_text.split(marker, 1)[1]
+
+        sid_val = "TESTSID98765"
+        pw_val = "MockPass42!"
+        expected_hash = hashlib.md5(f"{pw_val}:{sid_val}".encode("utf-8")).hexdigest()
+        captured_posts = []
+        stop_evt = threading.Event()
+
+        def handle_conn(conn: socket.socket) -> None:
+            try:
+                conn.settimeout(3.0)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                hdr, _, rest = data.partition(b"\r\n\r\n")
+                req_line = hdr.split(b"\r\n")[0].decode("ascii", "replace")
+                cl = 0
+                for ln in hdr.split(b"\r\n")[1:]:
+                    if ln.lower().startswith(b"content-length:"):
+                        cl = int(ln.split(b":", 1)[1].strip())
+                while len(rest) < cl:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    rest += chunk
+                body_str = rest[:cl].decode("utf-8", "replace")
+
+                if req_line.startswith("GET /cgi-bin/login.cgi "):
+                    raw = (
+                        "HTTP/1.1 302 Found\r\n"
+                        "Bad Header Name: redirect\r\n"
+                        "Location: /cgi-bin/login_real.cgi\r\n"
+                        "Content-Length: 0\r\n\r\n"
+                    )
+                elif req_line.startswith("GET /cgi-bin/login_real.cgi "):
+                    html = f'<html><input type="hidden" id="id_SID_Reference" value="{sid_val}"></html>'
+                    raw = (
+                        "HTTP/1.1 200 OK\r\n"
+                        "Bad Header Name: breaks HttpWebRequest\r\n"
+                        "X-Weird[Key]: invalid-rfc\r\n"
+                        f"Content-Length: {len(html)}\r\n"
+                        "Content-Type: text/html\r\n\r\n" + html
+                    )
+                elif req_line.startswith("POST /cgi-bin/login.cgi "):
+                    captured_posts.append(("login", body_str))
+                    if f"LoginPasswordValue={expected_hash}" in body_str:
+                        raw = (
+                            "HTTP/1.1 200 OK\r\n"
+                            "Invalid Space Header: cgi\r\n"
+                            "Set-Cookie: COOKIE_SESSION_KEY=MOCKSESS999; path=/\r\n"
+                            "Content-Length: 2\r\n\r\nOK"
+                        )
+                    else:
+                        raw = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nFAIL"
+                elif req_line.startswith("GET /cgi-bin/RemMagSSH.cgi "):
+                    form = (
+                        '<form name="RemMagSSH">'
+                        '<select name="SSHAccessInterface">'
+                        '<option value="LAN/WAN">LAN/WAN</option>'
+                        '<option value="LAN" selected>LAN</option>'
+                        "</select>"
+                        '<input type="text" name="SSHservicePort" value="22">'
+                        '<input type="hidden" name="RemMagSSH_H" value="0">'
+                        "</form>"
+                    )
+                    raw = (
+                        "HTTP/1.1 200 OK\r\n"
+                        "Another Bad Header: cgi\r\n"
+                        f"Content-Length: {len(form)}\r\n\r\n" + form
+                    )
+                elif req_line.startswith("POST /cgi-bin/RemMagSSH.cgi "):
+                    captured_posts.append(("RemMagSSH", body_str))
+                    raw = "HTTP/1.1 200 OK\r\nBad Header: zyxel\r\nContent-Length: 2\r\n\r\nOK"
+                else:
+                    raw = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                conn.sendall(raw.encode("utf-8"))
+            finally:
+                conn.close()
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        srv.settimeout(0.2)
+        port = srv.getsockname()[1]
+
+        def serve() -> None:
+            while not stop_evt.is_set():
+                try:
+                    c, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                handle_conn(c)
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ps_file = pathlib.Path(td) / "payload.ps1"
+                ps_file.write_text(ps_code, encoding="utf-8")
+
+                fake_ssh_py = pathlib.Path(td) / "fake_ssh.py"
+                fake_ssh_py.write_text(
+                    "\n".join(
+                        [
+                            "import sys",
+                            "args = sys.argv[1:]",
+                            "if '-T' not in args:",
+                            "    sys.stderr.write('exec request failed on channel 0\\n')",
+                            "    sys.exit(255)",
+                            "stdin_txt = sys.stdin.read()",
+                            "s_tok = [ln.split(\"'\")[1] for ln in stdin_txt.splitlines() if ln.startswith(\"printf '__ODU_S_\")][0].rstrip('\\\\n')",
+                            "e_tok = s_tok.replace('_S_', '_E_')",
+                            "sys.stdout.write(f'Banner\\n{s_tok}\\nTTY_FALLBACK_OK\\n\\n{e_tok}:0\\n')",
+                            "sys.exit(0)",
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                fake_ssh_cmd = pathlib.Path(td) / "fake_ssh.cmd"
+                fake_ssh_cmd.write_text(f'@echo off\r\n"{sys.executable}" "{fake_ssh_py}" %*\r\n', encoding="ascii")
+
+                func_start = ps_code.index("function Test-TcpPort")
+                func_end = ps_code.index("function Install-LuciViaPcRelay")
+                funcs_ps = ps_code[func_start:func_end]
+                harness_file = pathlib.Path(td) / "harness.ps1"
+                harness_file.write_text(
+                    "\n".join(
+                        [
+                            "$errors = $null; $tokens = $null",
+                            f"[void][System.Management.Automation.Language.Parser]::ParseFile('{ps_file}', [ref]$tokens, [ref]$errors)",
+                            'Write-Output ("PARSE_ERRORS=" + $errors.Count)',
+                            'foreach ($e in $errors) { Write-Output ($e.Extent.StartLineNumber.ToString() + ": " + $e.Message) }',
+                            f'$Ip = "127.0.0.1:{port}"',
+                            '$User = "admin"; $SshPort = 22',
+                            f'$KnownHosts = "{td}\\kh"',
+                            f'$script:ActivePassword = "{pw_val}"',
+                            funcs_ps,
+                            'Enable-LanSshViaWebUi "http"',
+                            '$pr = Invoke-HttpProbe "/cgi-bin/login_real.cgi" $false',
+                            'Write-Output ("PROBE_CODE=" + $pr.Code)',
+                            f'function Get-Command([string]$Name, $ErrorAction) {{ if ($Name -eq "ssh") {{ return @{{ Source = "{fake_ssh_cmd}" }} }} Microsoft.PowerShell.Core\\Get-Command @PSBoundParameters }}',
+                            '$res = Invoke-OduSsh "echo hi" -Retries 0',
+                            'Write-Output ("SSH_FALLBACK=" + $res.Code + ":" + $res.Stdout.Trim() + ":TTY=" + $script:UseTtyShell)',
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                proc = subprocess.run(
+                    [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness_file)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+            self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            self.assertIn("PARSE_ERRORS=0", proc.stdout)
+            self.assertIn("PROBE_CODE=200", proc.stdout)
+            self.assertIn("SSH_FALLBACK=0:TTY_FALLBACK_OK:TTY=True", proc.stdout)
+            self.assertTrue(
+                any(k == "RemMagSSH" and "SSHAccessInterface=LAN" in body and "RemMagSSH_H=1" in body for k, body in captured_posts)
+            )
+        finally:
+            stop_evt.set()
+            srv.close()
+            t.join(timeout=2.0)
 
 
 if __name__ == "__main__":
