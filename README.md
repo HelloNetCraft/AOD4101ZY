@@ -19,18 +19,19 @@ Turn your **Airtel Zyxel NR7002 / AOD4101ZYR** (MitraStar F4101) outdoor 5G rout
 
 ---
 
-## Easiest Way to Use (Windows — 1 File, No Python Needed)
+## Easiest Way to Use (Windows — Single `.exe` or `.bat`, No Python Needed)
 
 1. Plug your PC's Ethernet cable into the ODU's LAN (`192.168.0.1`). Keep Wi-Fi on if your ODU has no SIM/internet yet so your PC can download the small OpenWrt LuCI packages automatically.
-2. Download **[airtel_AOD4101ZY_standalone.bat](airtel_AOD4101ZY_standalone.bat)** (you only need this single file).
-3. Double-click it, enter your router's `admin` password **once**, and press `y` to confirm.
+2. Download **[airtel_AOD4101ZY_installer.exe](airtel_AOD4101ZY_installer.exe)** (standalone Windows `.exe`) **or** **[airtel_AOD4101ZY_standalone.bat](airtel_AOD4101ZY_standalone.bat)**.
+3. Double-click it, enter the ODU IP (press Enter for `192.168.0.1`), enter your router's **Serial Number / `admin` password**, and choose the SIM mode (`1` = Physical SIM).
 
-Wait about 1 minute until you see **`SUCCESS`**. Your backup is saved automatically in `.\backups\`.
+Wait about 1 minute until verification finishes. It automatically detects if your ODU is stock/locked or already unlocked, adds any missing OpenWrt LuCI / SMS / downstream-router configs, saves a SHA-256 verified backup in `.\backups\`, and checks live health.
 
 ### After Setup
 - **OpenWrt LuCI:** `http://192.168.0.1/` (username: `admin`, password: your ODU password)
 - **Band Manager / Cell Lock / SMS:** Open the **Modem** menu in LuCI
 - **Original Airtel WebUI:** `https://192.168.0.1:8443/`
+- **Using a downstream TP-Link / GL.iNet router?** Keep its WAN on **untagged DHCP**. For TP-Link routers whose own LAN is `192.168.0.1`, change the TP-Link's LAN IP to `192.168.1.1` or `192.168.8.1` (otherwise WAN `192.168.0.x` collides with LAN `192.168.0.x` and TP-Link reports *No Internet Access*).
 - **No SIM inserted yet?** Everything is already configured (`USE_USIM=1`). Just plug in your physical SIM later and power on the ODU — cellular internet and IPv4/IPv6 routing start automatically.
 
 ### Optional Flags (`airtel_AOD4101ZY_standalone.bat`)

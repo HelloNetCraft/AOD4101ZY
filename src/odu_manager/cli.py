@@ -21,11 +21,12 @@ from typing import Dict, List, Optional, Tuple
 from backup.manager import create_backup, rollback_backup
 from device.identity import DISCOVERY_SHELL_CMD, TARGET_PROFILE, classify_device, parse_probe_output
 from device.ssh_unlock import check_port, enable_lan_ssh
-from luci.deployer import check_luci_health, get_luci_manifest
+from luci.deployer import check_luci_health, get_luci_manifest, install_luci_via_pc_relay
 from network.manager import (
     CORE_DEVICE_MANIFEST,
     check_acs_and_vendor_safety,
     check_cellular_and_routes,
+    check_downstream_router_readiness,
     inspect_switch,
 )
 from odu_manager.transport import OduTransport
@@ -33,7 +34,16 @@ from security.redactor import redact_text
 from sms.gateway import SMS_GATEWAY_MANIFEST, verify_sms_service
 
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    REPO_ROOT = pathlib.Path(getattr(sys, "_MEIPASS"))
+    WORK_ROOT: Optional[pathlib.Path] = pathlib.Path(sys.executable).resolve().parent
+else:
+    REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+    WORK_ROOT = None
+
+
+def _work_root() -> pathlib.Path:
+    return WORK_ROOT if WORK_ROOT is not None else REPO_ROOT
 
 
 def check_python_version() -> None:
@@ -49,7 +59,7 @@ def _resolve_password(args: argparse.Namespace) -> Optional[str]:
 
 
 def _transport_from_args(args: argparse.Namespace) -> OduTransport:
-    known_hosts = pathlib.Path(args.known_hosts) if args.known_hosts else (REPO_ROOT / "backups" / "known_hosts")
+    known_hosts = pathlib.Path(args.known_hosts) if args.known_hosts else (_work_root() / "backups" / "known_hosts")
     return OduTransport(
         ip=args.ip,
         user=args.user,
@@ -155,7 +165,7 @@ def cmd_backup(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> i
         return 2
     if not _ensure_ssh_authenticated(tr, args):
         return 1
-    summary = create_backup(tr, REPO_ROOT)
+    summary = create_backup(tr, REPO_ROOT, backups_dir=_work_root() / "backups")
     print(json.dumps(summary, indent=2))
     return 0
 
@@ -216,29 +226,59 @@ def _run_deploy(
         )
         return 0
 
-    df_res = tr.run("df -Pk /overlay | awk 'NR==2{print $4}'", timeout=10)
-    free_kb = int(df_res.stdout.strip() or "0") if df_res.stdout.strip().isdigit() else 0
-    if free_kb < 1024:
+    fs_res = tr.run(
+        "echo TMPFS=$(mount | grep -q 'tmpfs on /tmp/root' && echo 1 || echo 0); "
+        "echo FREE_KB=$(df -Pk /overlay / 2>/dev/null | awk 'NR==2{print $4}')",
+        timeout=10,
+    )
+    use_data_openwrt = "TMPFS=1" in fs_res.stdout
+    free_kb = 0
+    for ln in fs_res.stdout.splitlines():
+        if ln.startswith("FREE_KB="):
+            v = ln.split("=", 1)[1].strip()
+            free_kb = int(v) if v.isdigit() else 0
+    if not use_data_openwrt and free_kb == 0:
+        df_res = tr.run("df -Pk /overlay | awk 'NR==2{print $4}'", timeout=10)
+        free_kb = int(df_res.stdout.strip() or "0") if df_res.stdout.strip().isdigit() else 0
+    if not use_data_openwrt and free_kb < 1024:
         print(f"REFUSED: Insufficient free space on /overlay ({free_kb} KB < 1024 KB).", file=sys.stderr)
         return 4
 
     if not skip_backup:
-        print("[1/4] Creating verified pre-deployment backup...")
-        bkp = create_backup(tr, REPO_ROOT)
+        print("[1/5] Creating verified pre-deployment backup...")
+        bkp = create_backup(tr, REPO_ROOT, backups_dir=_work_root() / "backups")
         print(f"      Backup verified: {bkp['archive_path']} ({bkp['member_count']} entries)")
 
-    print("[2/4] Capturing read-only AN8855 switch inspection...")
+    print("[2/5] Capturing read-only AN8855 switch inspection...")
     _ = inspect_switch(tr, REPO_ROOT)
 
-    print("[3/4] Uploading device, LuCI, and SMS artifacts with MD5 verification...")
+    print("[3/5] Checking & relaying OpenWrt 21.02.7 LuCI + SMS runtime packages...")
+    try:
+        relay_res = install_luci_via_pc_relay(tr, use_data_openwrt=use_data_openwrt)
+        if relay_res.get("installed"):
+            print(f"      Installed {len(relay_res['installed'])} OpenWrt packages ({relay_res.get('status')}).")
+        else:
+            print("      OpenWrt LuCI/SMS runtime packages already present.")
+    except Exception as exc:
+        print(f"      [!] PC-relay package check skipped ({exc}); continuing with device/opkg setup.")
+
+    print("[4/5] Uploading device, LuCI, and SMS artifacts with MD5 verification...")
     tar_bytes, md5s = _build_tar(manifest)
+    if use_data_openwrt:
+        prep_up = tr.run(
+            "mkdir -p /data/odu_sms && chmod 700 /data/odu_sms && ln -sfn /data/odu_sms /etc/odu_sms && "
+            "( [ -f /etc/init.d/odu-openwrt ] && /etc/init.d/odu-openwrt start >/dev/null 2>&1 || true )",
+            timeout=15,
+        )
+        if prep_up.returncode != 0:
+            print(f"WARN: Failed preparing /data symlinks: {prep_up.stderr.strip()}", file=sys.stderr)
     md5_checks = " && ".join(f'[ "$(md5sum \'{dst}\' | awk \'{{print $1}}\')" = "{h}" ]' for dst, h in md5s.items())
     res_up = tr.run(f"tar -xf - -C / && {md5_checks}", stdin_bytes=tar_bytes, timeout=60)
     if res_up.returncode != 0:
         print(f"ERROR: Bundle upload/MD5 verification failed: {res_up.stderr.strip()}", file=sys.stderr)
         return 5
 
-    print("[4/4] Applying customisation & enabling available services (detached runner)...")
+    print("[5/5] Applying customisation & enabling available services (detached runner)...")
     deploy_runner_sh = r"""#!/bin/sh
 trap '' HUP
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
@@ -329,6 +369,25 @@ FEEDEOF
     else
         echo "[!] INFO: SMS runtime deps or /dev/adb_atci_socket absent; core cellular unlock remains active."
     fi
+fi
+
+# Persist configuration across reboots on firmware builds using /etc/init.d/1restore + tmpfs /tmp/root
+if [ -x /etc/init.d/1restore ] && mount | grep -q 'tmpfs on /tmp/root'; then
+    PFILES=""
+    for pf in \
+        etc/config/uhttpd etc/config/luci etc/config/ucitrack etc/config/rpcd etc/config/dhcp \
+        etc/uhttpd.crt etc/uhttpd.key etc/mini_httpd1.conf etc/mini_httpd2.conf \
+        etc/shadow etc/universal_cpe.conf etc/odu_sms etc/firewall.user \
+        etc/init.d/uhttpd etc/init.d/ucitrack etc/init.d/odu-openwrt etc/init.d/odu-smsd etc/init.d/universal-cpe \
+        usr/bin/set_led.sh usr/bin/verify_odu.sh usr/bin/web_ports_setup.sh usr/bin/signal \
+        usr/bin/universal_cpe_unlock.sh usr/bin/odu_watchdog.sh usr/bin/clat_hotplug.sh \
+        usr/bin/modem_reconnect.sh usr/bin/update_cellular_status.sh usr/bin/mstc_switch_inspect.sh; do
+        [ -e "/$pf" ] && PFILES="$PFILES $pf"
+    done
+    for pf in /etc/rc.d/S*odu* /etc/rc.d/S*uhttpd* /etc/rc.d/S*universal-cpe*; do
+        [ -e "$pf" ] && PFILES="$PFILES ${pf#/}"
+    done
+    [ -n "$PFILES" ] && tar -czf /data/custom_backup.tgz.tmp -C / $PFILES && mv /data/custom_backup.tgz.tmp /data/custom_backup.tgz
 fi
 
 printf 'DONE:%s\n' "$RC" > /tmp/.odu_deploy.done.tmp && mv /tmp/.odu_deploy.done.tmp /tmp/.odu_deploy.done
@@ -445,6 +504,7 @@ def cmd_verify(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> i
 
     disc = classify_device(parse_probe_output(tr.run(DISCOVERY_SHELL_CMD, timeout=15).stdout))
     net = check_cellular_and_routes(tr)
+    router_ready = check_downstream_router_readiness(tr)
     acs = check_acs_and_vendor_safety(tr)
     luci = check_luci_health(tr)
     sms = verify_sms_service(tr)
@@ -452,6 +512,7 @@ def cmd_verify(args: argparse.Namespace, tr: Optional[OduTransport] = None) -> i
     report = {
         "device": disc.to_dict(),
         "network_and_cellular": net,
+        "downstream_router_readiness": router_ready,
         "acs_and_vendor_safety": acs,
         "luci": luci,
         "sms_gateway": sms,
@@ -495,7 +556,7 @@ def cmd_diagnostics(args: argparse.Namespace, tr: Optional[OduTransport] = None)
     res = tr.run(diag_cmd, timeout=30)
     redacted = redact_text(res.stdout)
 
-    out_dir = REPO_ROOT / "diagnostics"
+    out_dir = _work_root() / "diagnostics"
     out_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out_file = out_dir / f"odu_diag_{ts}.txt"
@@ -602,10 +663,25 @@ def cmd_auto(args: argparse.Namespace) -> int:
     if not _ensure_ssh_authenticated(tr, args):
         return 1
 
-    print("\n[Step 3/6] Verifying exact NR7002 / AOD4101ZYR hardware & firmware identity...")
+    print("\n[Step 3/6] Inspecting ODU hardware, firmware & existing OpenWrt/SMS/router state...")
     rc_disc = cmd_discover(args, tr=tr)
     if rc_disc != 0:
         return rc_disc
+
+    pre_luci = check_luci_health(tr)
+    pre_sms = verify_sms_service(tr)
+    pre_rtr = check_downstream_router_readiness(tr)
+    missing_items = []
+    if not pre_luci.get("luci_detected") or not pre_luci.get("uhttpd_running"):
+        missing_items.append("OpenWrt LuCI / uhttpd / Bootstrap theme")
+    if not pre_sms.get("smsd_running") or not pre_sms.get("cgi_auth_enforced"):
+        missing_items.append("SMS Gateway (odu-smsd / API / LuCI UI)")
+    if not pre_rtr.get("udhcpd_running") or not pre_rtr.get("lan_dns_v4_ok") or pre_rtr.get("gre_forward_drops", 0) > 0 or not pre_rtr.get("an8855_acl_disabled"):
+        missing_items.append("Downstream router IPv4/DNS/DHCP/GRE_FORWARD fixes")
+    if missing_items:
+        print(f"  State check: Already unlocked SSH, missing/incomplete -> {', '.join(missing_items)}")
+    else:
+        print("  State check: Core LuCI, SMS & downstream-router services detected; verifying/syncing latest fixes...")
 
     if not args.yes and sys.stdin.isatty():
         ans = input(f"\nProceed with verified backup and OpenWrt/SMS customisation on {args.ip}? [y/N]: ").strip().lower()
@@ -640,7 +716,13 @@ def cmd_auto(args: argparse.Namespace) -> int:
     rc_ver = cmd_verify(args, tr=tr)
     if rc_ver == 0:
         luci_state = check_luci_health(tr)
-        if not luci_state.get("luci_installed"):
+        if luci_state.get("luci_detected"):
+            print(f"\n  OpenWrt LuCI : http://{args.ip}/  (and https://{args.ip}/)")
+            print(f"  SMS Gateway  : http://{args.ip}/cgi-bin/luci/admin/modem/sms")
+            print(f"  Airtel WebUI : https://{args.ip}:8443/")
+            if args.ip == "192.168.0.1":
+                print("  Router Tip   : Using TP-Link downstream? Change TP-Link LAN IP from 192.168.0.1 -> 192.168.1.1 (or 192.168.8.1) to avoid subnet conflict.")
+        elif not luci_state.get("luci_installed"):
             print(
                 "\nNOTE: Core customisation & SMS daemon are active in stock mini_httpd mode "
                 "(uhttpd could not be installed offline). Re-run once cellular/WAN internet is active to enable LuCI."

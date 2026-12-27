@@ -87,3 +87,33 @@ def check_cellular_and_routes(transport: OduTransport) -> Dict[str, object]:
         "ipv6_ping_ok": kv.get("PING_V6") == "1",
         "dns_ok": kv.get("DNS_OK") == "1",
     }
+
+
+def check_downstream_router_readiness(transport: OduTransport) -> Dict[str, object]:
+    """Verify LAN DHCPv4, IPv4 DNS resolution, GRE_FORWARD clearing, and AN8855 ACL status for downstream routers."""
+    cmd = (
+        "echo UDHCPD_UP=$(pidof udhcpd >/dev/null 2>&1 && echo 1 || echo 0); "
+        "echo DNSMASQ_UP=$(pidof dnsmasq >/dev/null 2>&1 && echo 1 || echo 0); "
+        "echo GRE_DROPS=$(iptables -S GRE_FORWARD 2>/dev/null | grep -c DROP || echo 0); "
+        "echo AN8855_ACL=$(command -v switch >/dev/null 2>&1 && switch an8855 acl get en 2>/dev/null | tr '\n' ' ' || echo unavailable); "
+        "echo LAN_DNS_V4=$(nslookup -type=A cloudflare.com 127.0.0.1 >/dev/null 2>&1 && echo 1 || echo 0); "
+        "echo RP_FILTER_BR0=$(cat /proc/sys/net/ipv4/conf/br0/rp_filter 2>/dev/null || echo -1); "
+        "echo IP_FWD=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)"
+    )
+    res = transport.run(cmd, timeout=15)
+    kv: Dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            kv[k.strip()] = v.strip()
+    acl_txt = kv.get("AN8855_ACL", "").lower()
+    acl_disabled = ("disable" in acl_txt) or ("unavailable" in acl_txt) or (not acl_txt)
+    return {
+        "udhcpd_running": kv.get("UDHCPD_UP") == "1",
+        "dnsmasq_running": kv.get("DNSMASQ_UP") == "1",
+        "gre_forward_drops": int(kv.get("GRE_DROPS", "0") or 0),
+        "an8855_acl_disabled": acl_disabled,
+        "lan_dns_v4_ok": kv.get("LAN_DNS_V4") == "1",
+        "rp_filter_br0": kv.get("RP_FILTER_BR0", ""),
+        "ip_forward": kv.get("IP_FWD") == "1",
+    }

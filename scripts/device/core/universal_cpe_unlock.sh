@@ -95,16 +95,32 @@ ip6tables -F GRE_FORWARD 2>/dev/null || true
 iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 
-if [ -f /etc/firewall.user ] && ! grep -q 'GRE_FORWARD' /etc/firewall.user 2>/dev/null; then
+# Maintain complete idempotent downstream-router + 464XLAT rules inside /etc/firewall.user so fw3 reload preserves them
+touch /etc/firewall.user 2>/dev/null || true
+if [ -f /etc/firewall.user ]; then
+    sed -i '/# BEGIN ODU_CUSTOM_FW/,/# END ODU_CUSTOM_FW/d' /etc/firewall.user
     cat << 'EOF' >> /etc/firewall.user
+# BEGIN ODU_CUSTOM_FW
 iptables -F GRE_FORWARD 2>/dev/null || true
 ip6tables -F GRE_FORWARD 2>/dev/null || true
 iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
-iptables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
-iptables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
-ip6tables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
-ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
+iptables -C INPUT -i br0 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -i br0 -j ACCEPT
+iptables -C FORWARD -i br0 -o 464-clatd -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i br0 -o 464-clatd -j ACCEPT
+iptables -C FORWARD -i 464-clatd -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i 464-clatd -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -C FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
+iptables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -t nat -C POSTROUTING -o 464-clatd -j MASQUERADE 2>/dev/null || iptables -t nat -I POSTROUTING 1 -o 464-clatd -j MASQUERADE
+iptables -t nat -C POSTROUTING -o ccmni+ -j MASQUERADE 2>/dev/null || iptables -t nat -I POSTROUTING 1 -o ccmni+ -j MASQUERADE
+iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1320 2>/dev/null || iptables -t mangle -I FORWARD 1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1320
+iptables -t mangle -C POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1320 2>/dev/null || iptables -t mangle -I POSTROUTING 1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1320
+ip6tables -C INPUT -i br0 -j ACCEPT 2>/dev/null || ip6tables -I INPUT 1 -i br0 -j ACCEPT
+ip6tables -C FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
+ip6tables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+ip6tables -C FORWARD -i 464-clatd -o ccmni+ -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i 464-clatd -o ccmni+ -j ACCEPT
+ip6tables -C FORWARD -i ccmni+ -o 464-clatd -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i ccmni+ -o 464-clatd -j ACCEPT
+ip6tables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || ip6tables -t mangle -I FORWARD 1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+# END ODU_CUSTOM_FW
 EOF
 fi
 
@@ -292,19 +308,6 @@ ip6tables -F GRE_FORWARD 2>/dev/null || true
 iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
 
-if [ -f /etc/firewall.user ] && ! grep -q 'GRE_FORWARD' /etc/firewall.user 2>/dev/null; then
-    cat << 'EOF' >> /etc/firewall.user
-iptables -F GRE_FORWARD 2>/dev/null || true
-ip6tables -F GRE_FORWARD 2>/dev/null || true
-iptables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
-ip6tables -D FORWARD -j GRE_FORWARD 2>/dev/null || true
-iptables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
-iptables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
-ip6tables -D FORWARD -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
-ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT 2>/dev/null || true
-EOF
-fi
-
 for port in 22 23 80 443 5555 7547 8443 17171 17172; do
     add_ipt_rule_once iptables filter INPUT -i ccmni+ -p tcp --dport "$port" -j DROP
     add_ipt_rule_once iptables filter INPUT -i 464-clatd -p tcp --dport "$port" -j DROP
@@ -353,58 +356,73 @@ add_ipt_rule_once ip6tables mangle FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCP
 
 echo 1 > /proc/sys/net/ipv4/ip_forward
 echo 1 > /proc/sys/net/ipv6/conf/all/forwarding
+for _rpf in /proc/sys/net/ipv4/conf/*/rp_filter; do
+    [ -w "$_rpf" ] && echo 0 > "$_rpf" 2>/dev/null || true
+done
 
 log_step "Step 5: Configuring DNS/DHCP & non-disruptive ACS sinkholing..."
+HOSTS_FILE="/tmp/dnsmasq_localhost.conf"
+touch "$HOSTS_FILE"
+for dom in testacs.airtelbroadband.in verne.corteca.airtelbroadband.in gre.fwabng.airtelbroadband.in; do
+    if ! grep -q "[[:space:]]${dom}$" "$HOSTS_FILE"; then
+        printf "127.0.0.1 %s\n::1 %s\n" "$dom" "$dom" >> "$HOSTS_FILE"
+    fi
+done
+
 if command -v uci >/dev/null 2>&1 && uci get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+    uci set dhcp.@dnsmasq[0].localservice='0' 2>/dev/null || true
     for dom in testacs.airtelbroadband.in verne.corteca.airtelbroadband.in gre.fwabng.airtelbroadband.in; do
         if ! uci get dhcp.@dnsmasq[0].address 2>/dev/null | grep -q "$dom"; then
             uci add_list dhcp.@dnsmasq[0].address="/${dom}/127.0.0.1" 2>/dev/null || true
             uci add_list dhcp.@dnsmasq[0].address="/${dom}/::1" 2>/dev/null || true
         fi
     done
+    if [ -f /etc/IPP_file/udhcpd.conf ] && uci -q get dhcp.lan >/dev/null 2>&1; then
+        # Avoid competing DHCPv4 server in dnsmasq when vendor udhcpd serves br0 (keep IPv6 odhcpd active)
+        uci set dhcp.lan.ignore='1' 2>/dev/null || true
+    fi
     uci commit dhcp 2>/dev/null || true
-    /etc/init.d/dnsmasq reload 2>/dev/null || true
-else
-    HOSTS_FILE="/tmp/dnsmasq_localhost.conf"
-    touch "$HOSTS_FILE"
-    for dom in testacs.airtelbroadband.in verne.corteca.airtelbroadband.in gre.fwabng.airtelbroadband.in; do
-        if ! grep -q "[[:space:]]${dom}$" "$HOSTS_FILE"; then
-            printf "127.0.0.1 %s\n::1 %s\n" "$dom" "$dom" >> "$HOSTS_FILE"
-        fi
-    done
-    DNS_CHANGED=0
-    if [ -f /etc/dnsmasq.conf ]; then
-        if [ -n "$ACT_WAN" ] && grep -qE '^server=.*@ccmni[0-9]+$' /etc/dnsmasq.conf 2>/dev/null; then
-            if grep -E '^server=.*@ccmni[0-9]+$' /etc/dnsmasq.conf | grep -qv "@${ACT_WAN}$"; then
-                sed -i '/^server=.*@ccmni[0-9]\+$/d' /etc/dnsmasq.conf
-                DNS_CHANGED=1
-            fi
-        fi
-        if grep -q '^cache-size=0$' /etc/dnsmasq.conf 2>/dev/null; then
-            sed -i 's/^cache-size=0$/cache-size=150/' /etc/dnsmasq.conf
+fi
+
+# Unconditionally harden /etc/dnsmasq.conf even when UCI dhcp exists (vendor ccc_be launches dnsmasq --conf-file=/etc/dnsmasq.conf)
+DNS_CHANGED=0
+if [ -f /etc/dnsmasq.conf ]; then
+    if [ -n "$ACT_WAN" ] && grep -qE '^server=.*@ccmni[0-9]+$' /etc/dnsmasq.conf 2>/dev/null; then
+        if grep -E '^server=.*@ccmni[0-9]+$' /etc/dnsmasq.conf | grep -qv "@${ACT_WAN}$"; then
+            sed -i '/^server=.*@ccmni[0-9]\+$/d' /etc/dnsmasq.conf
             DNS_CHANGED=1
         fi
-        for opt in "no-resolv" "no-dhcp-interface=br0"; do
-            if ! grep -q "^${opt}$" /etc/dnsmasq.conf 2>/dev/null; then
-                echo "$opt" >> /etc/dnsmasq.conf
-                DNS_CHANGED=1
-            fi
-        done
-        for srv in "1.1.1.1" "8.8.8.8" "2606:4700:4700::1111" "$EXTRA_V6_DNS"; do
-            [ -z "$srv" ] && continue
-            if ! grep -q "^server=${srv}$" /etc/dnsmasq.conf; then
-                echo "server=${srv}" >> /etc/dnsmasq.conf
-                DNS_CHANGED=1
-            fi
-        done
     fi
-    if [ "$DNS_CHANGED" = "1" ] || ! pidof dnsmasq >/dev/null 2>&1 || ps | grep -v grep | grep -q 'dnsmasq --interface=br0'; then
-        killall -9 dnsmasq 2>/dev/null || true
-        sleep 1
-        dnsmasq --conf-file=/etc/dnsmasq.conf 2>/dev/null || true
+    if grep -q '^cache-size=0$' /etc/dnsmasq.conf 2>/dev/null; then
+        sed -i 's/^cache-size=0$/cache-size=150/' /etc/dnsmasq.conf
+        DNS_CHANGED=1
+    fi
+    for opt in "no-resolv" "no-dhcp-interface=br0"; do
+        if ! grep -q "^${opt}$" /etc/dnsmasq.conf 2>/dev/null; then
+            echo "$opt" >> /etc/dnsmasq.conf
+            DNS_CHANGED=1
+        fi
+    done
+    for srv in "1.1.1.1" "8.8.8.8" "2606:4700:4700::1111" "2405:200:800::11" "$EXTRA_V6_DNS"; do
+        [ -z "$srv" ] && continue
+        if ! grep -q "^server=${srv}$" /etc/dnsmasq.conf; then
+            echo "server=${srv}" >> /etc/dnsmasq.conf
+            DNS_CHANGED=1
+        fi
+    done
+fi
+if [ "$DNS_CHANGED" = "1" ] || ! pidof dnsmasq >/dev/null 2>&1 || ps | grep -v grep | grep -q 'dnsmasq --interface=br0'; then
+    killall -9 dnsmasq 2>/dev/null || true
+    sleep 1
+    if [ -f /etc/dnsmasq.conf ]; then
+        dnsmasq --conf-file=/etc/dnsmasq.conf 2>/dev/null || /etc/init.d/dnsmasq restart 2>/dev/null || true
     else
-        killall -HUP dnsmasq 2>/dev/null || true
+        /etc/init.d/dnsmasq restart 2>/dev/null || true
     fi
+elif command -v uci >/dev/null 2>&1 && uci get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+    /etc/init.d/dnsmasq reload 2>/dev/null || killall -HUP dnsmasq 2>/dev/null || true
+else
+    killall -HUP dnsmasq 2>/dev/null || true
 fi
 
 DHCP_CHANGED=0
@@ -422,7 +440,7 @@ for conf in /etc/IPP_file/udhcpd.conf /etc/udhcpd.conf; do
         fi
     fi
 done
-if [ "$DHCP_CHANGED" = "1" ] && [ -f /etc/IPP_file/udhcpd.conf ]; then
+if [ -f /etc/IPP_file/udhcpd.conf ] && { [ "$DHCP_CHANGED" = "1" ] || ! pidof udhcpd >/dev/null 2>&1; }; then
     killall udhcpd 2>/dev/null || true
     sleep 1
     /usr/sbin/udhcpd /etc/IPP_file/udhcpd.conf </dev/null >/dev/null 2>&1 &

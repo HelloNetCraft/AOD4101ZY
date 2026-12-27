@@ -16,8 +16,9 @@
 - Ensure TCP MSS clamping (`1320` for IPv4; `clamp-mss-to-pmtu` for IPv6) and `464-clatd` MTU `1360` are active (`verify_odu.sh` checks `mangle` chains).
 - Confirm `dnsmasq` has upstream resolvers (`1.1.1.1`, `8.8.8.8`, `2606:4700:4700::1111`) and `no-resolv`.
 
-### 4. Downstream Router reports "No Internet Access"
-- Check subnet conflict: downstream router LAN must **NOT** also be `192.168.0.0/24` (change downstream router LAN to `192.168.8.1/24` or `192.168.1.1/24`).
+### 4. Downstream Router (TP-Link / GL.iNet / etc.) reports "No Internet Access"
+- **TP-Link Subnet Conflict (most common):** Most TP-Link routers default to LAN IP `192.168.0.1/24` — identical to the ODU's `192.168.0.1/24`! If TP-Link gets a `192.168.0.x` WAN IP, it disables WAN routing (`No Internet Access`). Change the TP-Link's own LAN IP to `192.168.1.1` or `192.168.8.1` (or switch it to AP Mode).
+- **IPv4-Only Downstream Routers (GL.iNet & TP-Link):** Unlike OpenWrt routers (which enable IPv6 `wan6` by default), GL.iNet and TP-Link keep WAN IPv6 disabled by default and mark the link as offline if IPv4 DHCP (`udhcpd`), IPv4 DNS (`192.168.0.1:53` via `dnsmasq.conf`), or IPv4 `464-clatd` / `GRE_FORWARD` breaks. The latest `universal_cpe_unlock.sh` & `.exe`/`.bat` installers automatically harden `/etc/dnsmasq.conf`, keep `udhcpd` active with `dhcp.lan.ignore='1'` on UCI `dnsmasq`, set `localservice='0'`, and persist full `GRE_FORWARD` + `464-clatd` + `TCPMSS` rules inside `/etc/firewall.user`.
 - Keep downstream router WAN port set to **untagged DHCP** (no VLAN tagging).
 - Check `switch an8855 acl get en` returns `Disable`.
 

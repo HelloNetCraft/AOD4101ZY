@@ -72,6 +72,11 @@ while true; do
     ip6tables -D FORWARD -j GRE_FORWARD >/dev/null 2>&1 || true
     iptables -C FORWARD -i br0 -o ccmni+ -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
     iptables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    if ip link show dev 464-clatd >/dev/null 2>&1; then
+        iptables -C FORWARD -i br0 -o 464-clatd -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 1 -i br0 -o 464-clatd -j ACCEPT
+        iptables -C FORWARD -i 464-clatd -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 1 -i 464-clatd -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+        iptables -t nat -C POSTROUTING -o 464-clatd -j MASQUERADE >/dev/null 2>&1 || iptables -t nat -I POSTROUTING 1 -o 464-clatd -j MASQUERADE
+    fi
     ip6tables -C FORWARD -i br0 -o ccmni+ -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 1 -i br0 -o ccmni+ -j ACCEPT
     ip6tables -C FORWARD -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 1 -i ccmni+ -o br0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
@@ -99,7 +104,7 @@ while true; do
             fi
         fi
     done
-    if [ "$NEED_DHCP_RESTART" = "1" ] && [ -f /etc/IPP_file/udhcpd.conf ]; then
+    if [ -f /etc/IPP_file/udhcpd.conf ] && { [ "$NEED_DHCP_RESTART" = "1" ] || ! pidof udhcpd >/dev/null 2>&1; }; then
         killall udhcpd 2>/dev/null || true
         sleep 1
         /usr/sbin/udhcpd /etc/IPP_file/udhcpd.conf >/dev/null 2>&1 &

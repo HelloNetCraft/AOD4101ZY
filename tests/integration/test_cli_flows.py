@@ -572,6 +572,103 @@ class TestCliIntegration(unittest.TestCase):
             srv.close()
             t.join(timeout=2.0)
 
+    def test_python_ssh_unlock_tolerates_malformed_http_headers(self) -> None:
+        sid_val = "PYSID777"
+        pw_val = "SerialPw88!"
+        expected_hash = hashlib.md5(f"{pw_val}:{sid_val}".encode("utf-8")).hexdigest()
+        captured_posts = []
+        stop_evt = threading.Event()
+
+        def handle_conn(conn: socket.socket) -> None:
+            try:
+                conn.settimeout(3.0)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                hdr, _, rest = data.partition(b"\r\n\r\n")
+                req_line = hdr.split(b"\r\n")[0].decode("ascii", "replace")
+                cl = 0
+                for ln in hdr.split(b"\r\n")[1:]:
+                    if ln.lower().startswith(b"content-length:"):
+                        cl = int(ln.split(b":", 1)[1].strip())
+                while len(rest) < cl:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    rest += chunk
+                body_str = rest[:cl].decode("utf-8", "replace")
+                if req_line.startswith("GET /cgi-bin/login.cgi "):
+                    html = f'<html><input type="hidden" id="id_SID_Reference" value="{sid_val}"></html>'
+                    raw = f"HTTP/1.1 200 OK\r\nBad Header Space: zyxel\r\nContent-Length: {len(html)}\r\n\r\n{html}"
+                elif req_line.startswith("POST /cgi-bin/login.cgi "):
+                    captured_posts.append(("login", body_str))
+                    if f"LoginPasswordValue={expected_hash}" in body_str:
+                        raw = "HTTP/1.1 200 OK\r\nBad Header Space: ok\r\nSet-Cookie: COOKIE_SESSION_KEY=PYSESS1; path=/\r\nContent-Length: 2\r\n\r\nOK"
+                    else:
+                        raw = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nFAIL"
+                elif req_line.startswith("GET /cgi-bin/RemMagSSH.cgi "):
+                    form = '<form name="RemMagSSH"><select name="SSHAccessInterface"><option value="LAN" selected>LAN</option></select><input type="text" name="SSHservicePort" value="22"></form>'
+                    raw = f"HTTP/1.1 200 OK\r\nWeird[Hdr]: 1\r\nContent-Length: {len(form)}\r\n\r\n{form}"
+                else:
+                    captured_posts.append(("RemMagSSH", body_str))
+                    raw = "HTTP/1.1 200 OK\r\nBad Header: ok\r\nContent-Length: 2\r\n\r\nOK"
+                conn.sendall(raw.encode("utf-8"))
+            finally:
+                conn.close()
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        srv.settimeout(0.2)
+        port = srv.getsockname()[1]
+
+        def serve() -> None:
+            while not stop_evt.is_set():
+                try:
+                    c, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                handle_conn(c)
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        try:
+            with patch("device.ssh_unlock.check_port", return_value=(True, "SSH-2.0-dropbear")):
+                res = enable_lan_ssh(ip=f"127.0.0.1:{port}", password=pw_val, dry_run=False)
+            self.assertEqual(res["http_status"], 200)
+            self.assertTrue(res["ssh_open"])
+            self.assertTrue(any(k == "RemMagSSH" and "SSHAccessInterface=LAN" in body for k, body in captured_posts))
+        finally:
+            stop_evt.set()
+            srv.close()
+            t.join(timeout=2.0)
+
+    def test_standalone_exe_interactive_prompts_defaults(self) -> None:
+        import odu_manager.standalone_exe as standalone_exe
+
+        called = {}
+
+        def fake_cli_main(argv):
+            called["argv"] = argv
+            return 0
+
+        with patch("odu_manager.standalone_exe._prompt_text", side_effect=["192.168.0.1", "1"]), patch(
+            "odu_manager.standalone_exe._prompt_password", return_value="SERIAL123"
+        ), patch("odu_manager.standalone_exe._pause_if_interactive"), patch.object(
+            cli, "main", side_effect=fake_cli_main
+        ):
+            rc = standalone_exe.main([])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            called["argv"],
+            ["--ip", "192.168.0.1", "--user", "admin", "--password", "SERIAL123", "auto", "--sim", "1", "--yes"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
